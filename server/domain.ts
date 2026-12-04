@@ -24,6 +24,7 @@ export type Doc = {
   file: string;
 };
 export type Case = {
+  ownerId?: string;
   id: string;
   name: string;
   make: string;
