@@ -1,0 +1,9 @@
+{
+  "label": "Demo estimates, not workshop quotes",
+  "currency": "INR",
+  "parts": [
+    { "item": "Oil and filter", "min": 1800, "max": 3500 },
+    { "item": "Air filter", "min": 350, "max": 800 }
+  ],
+  "source": "Seeded synthetic parts catalog"
+}
