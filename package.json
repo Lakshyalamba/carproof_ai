@@ -1,0 +1,45 @@
+{
+  "name": "carproof-ai",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently \"tsx watch server/index.ts\" \"vite --host 127.0.0.1\"",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "tsx --test server/*.test.ts",
+    "seed": "tsx scripts/seed.ts",
+    "evaluate": "tsx scripts/evaluate.ts",
+    "ingest": "tsx scripts/ingest.ts",
+    "start": "tsx server/index.ts",
+    "evaluate:rag": "tsx scripts/evaluate-rag.ts"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "dotenv": "latest",
+    "express": "latest",
+    "mongodb": "latest",
+    "multer": "latest",
+    "pdfjs-dist": "^6.5.438",
+    "pdfkit": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "typescript": "latest",
+    "vite": "latest",
+    "zod": "latest"
+  },
+  "devDependencies": {
+    "@eslint/js": "latest",
+    "@types/express": "latest",
+    "@types/multer": "latest",
+    "@types/node": "latest",
+    "@types/pdfkit": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "concurrently": "latest",
+    "eslint": "latest",
+    "prettier": "^3.10.2",
+    "tsx": "latest",
+    "typescript-eslint": "latest"
+  }
+}
