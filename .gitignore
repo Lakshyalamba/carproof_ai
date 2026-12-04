@@ -9,3 +9,6 @@ uploads/*
 
 .DS_Store
 *.log
+
+data/backups/
+data/store.json.tmp
