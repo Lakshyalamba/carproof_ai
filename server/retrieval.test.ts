@@ -5,7 +5,7 @@ import {
   retrieve,
   loadReferences,
   vehicleFilter,
-  vectorPipeline,
+  vectorQuery,
   type RetrievalAdapters,
 } from "./retrieval";
 import { embeddingDimensions } from "./config";
@@ -31,7 +31,7 @@ function live(overrides: Partial<RetrievalAdapters> = {}): RetrievalAdapters {
   };
 }
 
-test("Atlas pipeline prefilters make, model, year, variant, dataset and embedding configuration", async () => {
+test("SQL query prefilters make, model, year, variant, dataset and embedding configuration", async () => {
   let actual: unknown;
   const r = await retrieve(
     c,
@@ -45,29 +45,22 @@ test("Atlas pipeline prefilters make, model, year, variant, dataset and embeddin
   );
   assert.equal(r.state, "matched");
   assert.equal(r.queryEmbedded, true);
-  assert.equal(r.atlasQueried, true);
-  assert.deepEqual(
-    (actual as ReturnType<typeof vectorPipeline>)[0].$vectorSearch?.filter,
-    vehicleFilter(c),
-  );
-  const filter = vehicleFilter(c);
-  assert.equal(filter.variant, "Petrol");
-  assert.equal(filter.make, c.make);
-  assert.equal(filter.model, c.model);
-  assert.deepEqual(filter.yearFrom, { $lte: 2019 });
-  assert.deepEqual(filter.yearTo, { $gte: 2019 });
-  const index = JSON.parse(await readFile("data/vector-index.json", "utf8"));
-  for (const key of Object.keys(filter))
-    assert.ok(
-      index.definition.fields.some(
-        (f: any) => f.type === "filter" && f.path === key,
-      ),
-      `Missing index field ${key}`,
-    );
-  assert.equal(
-    index.definition.fields.find((f: any) => f.type === "vector").numDimensions,
-    embeddingDimensions,
-  );
+  assert.equal(r.postgresQueried, true);
+  const query = actual as ReturnType<typeof vectorQuery>;
+  assert.match(query.text, /WITH scoped AS MATERIALIZED/);
+  assert.match(query.text, /year_from <= \$4 AND year_to >= \$4/);
+  assert.match(query.text, /variant=\$5/);
+  assert.match(query.text, /embedding <=> \$8::vector/);
+  assert.deepEqual(query.values.slice(1, 5), [
+    c.make,
+    c.model,
+    c.year,
+    c.variant,
+  ]);
+  assert.equal(vehicleFilter(c).year, 2019);
+  const sql = await readFile("migrations/002_maintenance_vectors.sql", "utf8");
+  assert.match(sql, /vector\(768\)/);
+  assert.equal(embeddingDimensions, 768);
 });
 test("wrong variant from a vector provider is rejected, not silently shown", async () => {
   const r = await retrieve(
@@ -120,7 +113,7 @@ test("no applicable reference and missing configuration never fall back to fixtu
     c,
     "oil",
     live({
-      blockers: () => ["OPENAI_API_KEY"],
+      blockers: () => ["GEMINI_API_KEY"],
       fixtures: async () => {
         throw Error("Fallback forbidden");
       },
@@ -130,7 +123,7 @@ test("no applicable reference and missing configuration never fall back to fixtu
   assert.equal(blocked.executionMode, "live");
   assert.equal(blocked.queryEmbedded, false);
 });
-test("unavailable Atlas and wrong embedding dimensions are explicit errors", async () => {
+test("unavailable PostgreSQL and wrong embedding dimensions are explicit errors", async () => {
   const unavailable = await retrieve(
     c,
     "oil",
@@ -144,5 +137,5 @@ test("unavailable Atlas and wrong embedding dimensions are explicit errors", asy
   assert.ok(!JSON.stringify(unavailable).includes("private-host-secret"));
   const wrong = await retrieve(c, "oil", live({ embed: async () => [0.1] }));
   assert.equal(wrong.state, "retrieval_error");
-  assert.equal(wrong.atlasQueried, false);
+  assert.equal(wrong.postgresQueried, false);
 });

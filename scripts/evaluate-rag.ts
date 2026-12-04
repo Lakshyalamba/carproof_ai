@@ -6,10 +6,11 @@ const demoRequested = process.argv.includes("--demo");
 // Fixture mode is explicit and never touches a configured live database or providers.
 if (demoRequested) {
   process.env.DEMO_MODE = "true";
-  delete process.env.MONGODB_URI;
+  delete process.env.DATABASE_URL;
 }
 const { configurationBlockers } = await import("../server/config");
-const { demo, mongoClient } = await import("../server/store");
+const { demo } = await import("../server/store");
+const { closeDatabase } = await import("../server/database");
 const requestedMode = demoRequested ? "demo" : "live";
 const scenarios = [
   {
@@ -145,7 +146,7 @@ if (blockers.length) {
         report.retrievedSourceIds = retrieval.sourceIds;
         report.retrievalState = retrieval.state;
         report.queryEmbedded = retrieval.queryEmbedded;
-        report.atlasQueried = retrieval.atlasQueried;
+        report.postgresQueried = retrieval.postgresQueried;
         let scopeError = "";
         try {
           assert.equal(retrieval.executionMode, requestedMode);
@@ -164,7 +165,7 @@ if (blockers.length) {
             );
             if (!demoRequested) {
               assert.equal(retrieval.queryEmbedded, true);
-              assert.equal(retrieval.atlasQueried, true);
+              assert.equal(retrieval.postgresQueried, true);
             }
           } else {
             assert.equal(retrieval.passages.length, 0);
@@ -180,6 +181,7 @@ if (blockers.length) {
         report.mode = answer.executionMode;
         report.toolsCalled = answer.trace.toolsCalled;
         report.llmCalls = answer.trace.llmCalls;
+        report.providerStatus = answer.trace.providerStatus;
         report.agentRetrievedSourceIds = answer.trace.retrievals.flatMap(
           (r: any) => r.sourceIds,
         );
@@ -240,7 +242,9 @@ if (blockers.length) {
               assert.ok(
                 answer.trace.retrievals.some(
                   (r: any) =>
-                    r.queryEmbedded && r.atlasQueried && r.state === "matched",
+                    r.queryEmbedded &&
+                    r.postgresQueried &&
+                    r.state === "matched",
                 ),
               );
           } else {
@@ -284,14 +288,14 @@ if (blockers.length) {
           retrievedSourceIds: [],
           citationChecks: "NOT RUN",
           error:
-            "Application could not start or access its case store. Check MongoDB configuration and connectivity.",
+            "Application could not start or access its case store. Check PostgreSQL configuration and connectivity.",
         });
   } finally {
     await new Promise<void>((resolve) => {
       if (server) server.close(() => resolve());
       else resolve();
     });
-    await mongoClient?.close();
+    await closeDatabase();
   }
   const passed =
     results.length === scenarios.length &&

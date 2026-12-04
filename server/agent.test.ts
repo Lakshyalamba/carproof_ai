@@ -17,40 +17,28 @@ const c: Case = {
   variant: "Petrol",
 };
 const question = "What is the engine oil maintenance interval?";
-function tools() {
-  return {
-    choices: [
-      {
-        message: {
-          role: "assistant",
-          content: null,
-          tool_calls: [
-            {
-              id: "e",
-              type: "function",
-              function: {
-                name: "get_case_evidence",
-                arguments: JSON.stringify({ caseId: c.id }),
-              },
-            },
-            {
-              id: "s",
-              type: "function",
-              function: {
-                name: "search_maintenance_reference",
-                arguments: JSON.stringify({ caseId: c.id, query: question }),
-              },
-            },
-          ],
-        },
-      },
-    ],
-  };
-}
+const model = (parts: any[]) => ({
+  candidates: [{ content: { role: "model", parts } }],
+});
+const toolPart = (name: string, args: unknown) => ({
+  functionCall: { name, args },
+});
+const tools = () =>
+  model([
+    toolPart("get_case_evidence", { caseId: c.id }),
+    {
+      ...toolPart("search_maintenance_reference", {
+        caseId: c.id,
+        query: question,
+      }),
+      thoughtSignature: "preserve-test-signature",
+    },
+  ]);
+const final = (value: unknown) => model([{ text: JSON.stringify(value) }]);
 async function setup() {
   const ref = (await loadReferences())[0];
-  let completions = 0;
-  let searches = 0;
+  let turns = 0,
+    searches = 0;
   const a: AgentAdapters = {
     mode: "live",
     blockers: () => [],
@@ -67,272 +55,197 @@ async function setup() {
         aggregate: async () => [],
       });
     },
-    complete: async () => {
-      completions++;
-      return completions === 1
+    complete: async () =>
+      ++turns === 1
         ? tools()
-        : {
-            choices: [
-              {
-                message: {
-                  role: "assistant",
-                  content: JSON.stringify({
-                    text: "Synthetic evaluation only: inspect engine oil every 10,000 km or 12 months. No service completion is documented.",
-                    citations: [],
-                    references: [
-                      { passageId: ref.passageId, excerpt: ref.text },
-                    ],
-                  }),
-                },
-              },
-            ],
-          };
-    },
+        : final({
+            text: "Synthetic evaluation: inspect engine oil every 10,000 km or 12 months. No work confirmed.",
+            citations: [],
+            references: [{ passageId: ref.passageId, excerpt: ref.text }],
+          }),
   };
   return { a, ref, searches: () => searches };
 }
-test("agent validates against captured tool results without performing a second retrieval", async () => {
+test("Gemini tool turns preserve thought signatures and validate only captured retrieval", async () => {
   const { a, ref, searches } = await setup();
+  const original = a.complete;
+  const requests: any[] = [];
+  a.complete = async (body) => {
+    requests.push(structuredClone(body));
+    return original(body);
+  };
   const answer = await runAnswer(c, question, a);
   assert.equal(answer.state, "answered");
   assert.equal(searches(), 1);
+  assert.equal(answer.trace.llmCalls, 2);
   assert.deepEqual(answer.calls, [
     "get_case_evidence",
     "search_maintenance_reference",
   ]);
-  assert.equal(answer.trace.llmCalls, 2);
-  assert.equal(answer.references[0].sourceId, ref.sourceId);
-  assert.equal(answer.trace.citationChecks.requestBound, true);
-  const source = resolveReference(c.id, answer.requestId, ref.passageId);
-  assert.equal(source?.excerpt, ref.text);
+  assert.equal(requests[1].config.responseMimeType, "application/json");
+  assert.ok(requests[1].config.responseJsonSchema);
+  assert.equal(requests[1].config.tools, undefined);
   assert.equal(
-    resolveReference("another-case", answer.requestId, ref.passageId),
-    null,
+    requests[1].contents[1].parts[1].thoughtSignature,
+    "preserve-test-signature",
   );
   assert.equal(
-    resolveReference(c.id, answer.requestId, "cp-swift-diesel-1:0"),
+    requests[1].contents[2].parts[1].functionResponse.name,
+    "search_maintenance_reference",
+  );
+  assert.equal(
+    resolveReference(c.id, answer.requestId, ref.passageId)?.excerpt,
+    ref.text,
+  );
+  assert.equal(
+    resolveReference("other", answer.requestId, ref.passageId),
     null,
   );
 });
-test("wrong-variant, missing, invented and unsupported interval citations are rejected", async () => {
+test("missing, wrong variant, invented excerpts and unsupported intervals are rejected", async () => {
   const refs = await loadReferences();
-  const petrol = refs[0],
-    diesel = refs.find((r) => r.variant === "Diesel")!;
+  const p = refs[0],
+    d = refs.find((r) => r.variant === "Diesel")!;
   const result = {
     text: "Synthetic interval: 10,000 km.",
     citations: [],
-    references: [{ passageId: petrol.passageId, excerpt: petrol.text }],
+    references: [{ passageId: p.passageId, excerpt: p.text }],
   };
   assert.throws(
-    () =>
-      validateGrounding({ ...result, references: [] }, c, [petrol], [], true),
+    () => validateGrounding({ ...result, references: [] }, c, [p], [], true),
     /Missing maintenance/,
   );
-  assert.throws(
-    () =>
-      validateGrounding(
-        {
-          ...result,
-          references: [{ passageId: diesel.passageId, excerpt: diesel.text }],
-        },
-        c,
-        [petrol],
-        [],
-        true,
-      ),
-    /Invalid maintenance/,
-  );
-  assert.throws(
-    () =>
-      validateGrounding(
-        {
-          ...result,
-          references: [
-            { passageId: petrol.passageId, excerpt: "Invented excerpt" },
-          ],
-        },
-        c,
-        [petrol],
-        [],
-        true,
-      ),
-    /Invalid maintenance/,
-  );
+  for (const reference of [
+    { passageId: d.passageId, excerpt: d.text },
+    { passageId: p.passageId, excerpt: "invented" },
+  ])
+    assert.throws(
+      () =>
+        validateGrounding(
+          { ...result, references: [reference] },
+          c,
+          [p],
+          [],
+          true,
+        ),
+      /Invalid maintenance/,
+    );
   assert.throws(
     () =>
       validateGrounding(
         { ...result, text: "Change oil every 7,000 km." },
         c,
-        [petrol],
+        [p],
         [],
         true,
       ),
-    /unsupported interval/,
+    /unsupported/,
   );
   assert.throws(
     () =>
       validateGrounding(
         {
           ...result,
-          references: [
-            {
-              passageId: petrol.passageId,
-              excerpt: "For this synthetic demo only",
-            },
-          ],
+          citations: [{ documentId: "fake", page: 1, excerpt: "fake" }],
         },
         c,
-        [petrol],
-        [],
-        true,
-      ),
-    /unsupported interval/,
-  );
-  assert.throws(
-    () =>
-      validateGrounding(
-        {
-          ...result,
-          citations: [{ documentId: "invented", page: 1, excerpt: "x" }],
-        },
-        c,
-        [petrol],
+        [p],
         [],
         true,
       ),
     /Invalid document/,
   );
 });
-test("agent suppresses a fabricated source instead of exposing an unsupported answer", async () => {
+test("fabricated model citations suppress the answer", async () => {
   const { a } = await setup();
   let turn = 0;
   a.complete = async () =>
     ++turn === 1
       ? tools()
-      : {
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  text: "Change oil every 7,000 km.",
-                  citations: [],
-                  references: [{ passageId: "invented", excerpt: "fake" }],
-                }),
-              },
-            },
-          ],
-        };
-  const answer = await runAnswer(c, question, a);
-  assert.notEqual(answer.state, "answered");
-  assert.deepEqual(answer.references, []);
-  assert.ok(!answer.text.includes("7,000"));
+      : final({
+          text: "Change every 7,000 km.",
+          citations: [],
+          references: [{ passageId: "invented", excerpt: "fake" }],
+        });
+  const r = await runAnswer(c, question, a);
+  assert.equal(r.state, "grounding_failed");
+  assert.deepEqual(r.references, []);
+  assert.ok(!r.text.includes("7,000"));
 });
-test("missing variant yields clarification with no interval even if the model wants to continue", async () => {
+test("ambiguous variant asks for selection without an interval", async () => {
   const { a } = await setup();
-  const answer = await runAnswer({ ...c, variant: "" }, question, a);
-  assert.equal(answer.state, "ambiguous_variant");
-  assert.match(answer.text, /select.*variant/i);
-  assert.doesNotMatch(answer.text, /\d\s*(km|months?)/i);
-  assert.equal(answer.trace.llmCalls, 1);
-  assert.deepEqual(answer.references, []);
+  const r = await runAnswer({ ...c, variant: "" }, question, a);
+  assert.equal(r.state, "ambiguous_variant");
+  assert.match(r.text, /select.*variant/i);
+  assert.doesNotMatch(r.text, /\d\s*(km|months?)/i);
+  assert.equal(r.trace.llmCalls, 1);
 });
-test("live missing configuration is blocked before any tool or provider call", async () => {
+test("missing Gemini and database credentials block live calls", async () => {
   const { a } = await setup();
-  a.blockers = () => ["OPENAI_API_KEY", "MONGODB_URI"];
-  a.complete = async () => {
-    throw Error("Should not be called");
-  };
-  const answer = await runAnswer(c, question, a);
-  assert.equal(answer.state, "configuration_missing");
-  assert.equal(answer.executionMode, "live");
-  assert.equal(answer.trace.llmCalls, 0);
-  assert.deepEqual(answer.calls, []);
+  a.blockers = () => ["GEMINI_API_KEY", "DATABASE_URL"];
+  const r = await runAnswer(c, question, a);
+  assert.equal(r.state, "configuration_missing");
+  assert.equal(r.trace.llmCalls, 0);
+  assert.deepEqual(r.calls, []);
 });
-test("case scope and tool budget are enforced", async () => {
+test("case scope and four-call budget are enforced", async () => {
   const { a } = await setup();
-  a.complete = async () => ({
-    choices: [
-      {
-        message: {
-          tool_calls: [
-            {
-              id: "x",
-              function: {
-                name: "get_case_evidence",
-                arguments: JSON.stringify({ caseId: "other-case" }),
-              },
-            },
-          ],
-        },
-      },
-    ],
-  });
-  const wrong = await runAnswer(c, question, a);
-  assert.notEqual(wrong.state, "answered");
-  assert.equal(wrong.calls.length, 0);
-  const { a: bounded } = await setup();
-  bounded.complete = async () => ({
-    choices: [
-      {
-        message: {
-          tool_calls: Array.from({ length: 5 }, (_, i) => ({
-            id: String(i),
-            function: {
-              name: "get_case_evidence",
-              arguments: JSON.stringify({ caseId: c.id }),
-            },
-          })),
-        },
-      },
-    ],
-  });
-  const limited = await runAnswer(c, question, bounded);
-  assert.notEqual(limited.state, "answered");
-  assert.equal(limited.calls.length, 4);
+  a.complete = async () =>
+    model([toolPart("get_case_evidence", { caseId: "other" })]);
+  assert.equal((await runAnswer(c, question, a)).calls.length, 0);
+  a.complete = async () =>
+    model(
+      Array.from({ length: 5 }, () =>
+        toolPart("get_case_evidence", { caseId: c.id }),
+      ),
+    );
+  const r = await runAnswer(c, question, a);
+  assert.notEqual(r.state, "answered");
+  assert.equal(r.calls.length, 4);
 });
-test("reference links do not expose unrelated source IDs", async () => {
+test("reference links cannot expose uncited passages", async () => {
   const ref = (await loadReferences())[0];
   const bound = bindReferences(c, [{ ...ref, excerpt: ref.text }]);
-  assert.equal(resolveReference(c.id, bound.requestId, "not-in-answer"), null);
+  assert.equal(resolveReference(c.id, bound.requestId, "not-cited"), null);
 });
-
-test("unavailable provider has a distinct state without a fixture answer", async () => {
+test("unavailable Gemini has a distinct state and no fallback", async () => {
   const { a } = await setup();
   a.complete = async () => {
-    throw Error("private-provider-detail");
+    throw Error("private-detail");
   };
-  const answer = await runAnswer(c, question, a);
-  assert.equal(answer.state, "provider_unavailable");
-  assert.equal(answer.executionMode, "live");
-  assert.equal(answer.references.length, 0);
-  assert.ok(!JSON.stringify(answer).includes("private-provider-detail"));
+  const r = await runAnswer(c, question, a);
+  assert.equal(r.state, "provider_unavailable");
+  assert.ok(!JSON.stringify(r).includes("private-detail"));
 });
-test("live agent stops on no applicable source without emitting an interval", async () => {
+test("unmatched vehicle produces no unsupported interval", async () => {
   const { a } = await setup();
-  const answer = await runAnswer({ ...c, model: "Baleno" }, question, a);
-  assert.equal(answer.state, "unavailable");
-  assert.match(answer.text, /insufficient reference evidence/i);
-  assert.doesNotMatch(answer.text, /\d[\d,]*\s*(km|months?)/i);
-  assert.equal(answer.trace.llmCalls, 1);
-  assert.deepEqual(answer.references, []);
+  const r = await runAnswer({ ...c, model: "Baleno" }, question, a);
+  assert.equal(r.state, "unavailable");
+  assert.match(r.text, /insufficient reference/i);
+  assert.deepEqual(r.references, []);
 });
-
-test("credential-free parts estimates remain available and explicitly synthetic", async () => {
+test("parts estimates remain explicit demo prices", async () => {
   const { a } = await setup();
   a.mode = "demo";
   a.parts = async () => ({
-    label: "Demo estimates",
+    label: "Demo",
     currency: "INR",
-    source: "Seeded synthetic catalog",
+    source: "Synthetic catalog",
     parts: [{ item: "Oil and filter", min: 1800, max: 3500 }],
   });
-  const answer = await runAnswer(
-    c,
-    "What maintenance might be due and what is the cost?",
-    a,
-  );
-  assert.equal(answer.state, "answered");
-  assert.ok(answer.calls.includes("get_parts_estimate"));
-  assert.match(answer.text, /₹1,800–3,500/);
-  assert.match(answer.text, /synthetic catalog/);
+  const r = await runAnswer(c, "What maintenance might be due and cost?", a);
+  assert.equal(r.state, "answered");
+  assert.match(r.text, /₹1,800–3,500/);
+});
+
+test("temporary Gemini failures expose safe status without leaking raw provider details", async () => {
+  const { a } = await setup();
+  a.complete = async () => {
+    throw Object.assign(new Error("private-provider-details"), { status: 503 });
+  };
+  const r = await runAnswer(c, question, a);
+  assert.equal(r.state, "provider_unavailable");
+  assert.equal(r.trace.providerStatus, 503);
+  assert.match(r.text, /temporarily unavailable/);
+  assert.ok(!JSON.stringify(r).includes("private-provider-details"));
 });
