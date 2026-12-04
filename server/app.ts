@@ -13,7 +13,6 @@ import {
   configurationBlockers,
   embeddingModel,
   embeddingDimensions,
-  maintenanceCollection,
 } from "./config";
 import { resolveReference } from "./reference-citations";
 await mkdir("uploads", { recursive: true });
@@ -53,7 +52,6 @@ app.get("/api/status", (_req, res) =>
     blockers: configurationBlockers(),
     embeddingModel,
     embeddingDimensions,
-    maintenanceCollection,
     ocrConfigured: !!process.env.OCR_URL,
   }),
 );
@@ -85,12 +83,10 @@ app.get(
       req.params.passageId,
     );
     if (!reference) {
-      res
-        .status(410)
-        .json({
-          error:
-            "This reference link has expired or is not part of this answer. Ask the question again.",
-        });
+      res.status(410).json({
+        error:
+          "This reference link has expired or is not part of this answer. Ask the question again.",
+      });
       return;
     }
     res.json(reference);
@@ -100,7 +96,7 @@ app.get("/api/cases", async (_req, res) =>
   res.json({
     ...(await read()),
     mode: demo
-      ? "Demo mode · fixtures, local persistence unless MongoDB configured"
+      ? "Demo mode · fixtures and local persistence"
       : "Live integrations",
   }),
 );
