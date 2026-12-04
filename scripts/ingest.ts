@@ -1,17 +1,14 @@
-import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { db, demo, mongoClient } from "../server/store";
+import { closeDatabase, requireDatabase } from "../server/database";
+import { demo } from "../server/store";
 import { embed } from "../server/providers";
 import { loadReferences } from "../server/retrieval";
 import {
   configurationBlockers,
   embeddingModel,
   embeddingDimensions,
-  maintenanceCollection,
   maintenanceDataset,
-  maintenanceIndex,
 } from "../server/config";
-class SetupError extends Error {}
 try {
   const blockers = configurationBlockers();
   if (demo) blockers.push("DEMO_MODE=false");
@@ -19,89 +16,52 @@ try {
     console.log(JSON.stringify({ status: "BLOCKED", blockers }, null, 2));
     process.exitCode = 2;
   } else {
-    try {
-      await db!.createCollection(maintenanceCollection);
-    } catch (e) {
-      if ((e as { code?: number }).code !== 48) throw e;
-    }
-    const collection = db!.collection(maintenanceCollection);
-    const refs = await loadReferences();
+    const db = requireDatabase();
     let count = 0;
-    const index = JSON.parse(await readFile("data/vector-index.json", "utf8"));
-    if (
-      index.definition.fields.find((f: any) => f.type === "vector")
-        .numDimensions !== embeddingDimensions
-    )
-      throw new SetupError(
-        "EMBEDDING_DIMENSIONS differs from data/vector-index.json; update the index definition and recreate its named index before ingesting.",
-      );
-    const existingIndex = await collection
-      .listSearchIndexes(maintenanceIndex)
-      .toArray()
-      .catch(() => []);
-    if (existingIndex.length) {
-      const def =
-        (existingIndex[0] as Record<string, any>).latestDefinition ||
-        (existingIndex[0] as Record<string, any>).definition;
-      if (!def || JSON.stringify(def) !== JSON.stringify(index.definition)) {
-        // Compare semantic fields, ignoring JSON object property ordering.
-        const expected = index.definition.fields;
-        const actual = def?.fields;
-        if (
-          !actual ||
-          expected.length !== actual.length ||
-          expected.some(
-            (f: any) =>
-              !actual.some((a: any) =>
-                Object.entries(f).every(([k, v]) => a[k] === v),
-              ),
-          )
-        )
-          throw new SetupError(
-            "Existing Atlas index has a different definition. Update maintenance_vector on the dedicated evaluation collection using data/vector-index.json.",
-          );
-      }
-    } else if (process.argv.includes("--create-index"))
-      await collection.createSearchIndex(index);
-    for (const ref of refs) {
+    for (const ref of await loadReferences()) {
       const words = ref.text.split(/\s+/);
       for (let offset = 0; offset < words.length; offset += 180) {
         const text = words.slice(offset, offset + 220).join(" ");
         const passageId = `${ref.sourceId}:${offset}`;
-        const contentHash = createHash("sha256")
+        const payload = { ...ref, passageId, text };
+        const hash = createHash("sha256")
           .update(
             JSON.stringify({
-              ...ref,
-              text,
+              payload,
               embeddingModel,
               embeddingDimensions,
+              task: "RETRIEVAL_DOCUMENT",
             }),
           )
           .digest("hex");
-        const existing = await collection.findOne({
-          dataset: maintenanceDataset,
-          passageId,
-        });
-        if (existing?.contentHash === contentHash) {
+        const old = await db.query(
+          "SELECT content_hash FROM carproof_eval.maintenance_passages WHERE dataset=$1 AND passage_id=$2",
+          [maintenanceDataset, passageId],
+        );
+        if (old.rows[0]?.content_hash === hash) {
           count++;
           continue;
         }
-        // Deterministic _id makes re-ingestion idempotent without deleting other documents.
-        await collection.updateOne(
-          { _id: `${maintenanceDataset}:${passageId}` as any },
-          {
-            $set: {
-              ...ref,
-              passageId,
-              text,
-              dataset: maintenanceDataset,
-              embeddingModel,
-              embeddingDimensions,
-              contentHash,
-              embedding: await embed(text),
-            },
-          },
-          { upsert: true },
+        const vector = await embed(text, "RETRIEVAL_DOCUMENT");
+        await db.query(
+          `INSERT INTO carproof_eval.maintenance_passages(dataset,passage_id,source_id,make,model,year_from,year_to,variant,embedding_model,embedding_dimensions,embedding,content_hash,payload)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12,$13)
+   ON CONFLICT(dataset,passage_id) DO UPDATE SET embedding=excluded.embedding,embedding_model=excluded.embedding_model,embedding_dimensions=excluded.embedding_dimensions,content_hash=excluded.content_hash,payload=excluded.payload,make=excluded.make,model=excluded.model,year_from=excluded.year_from,year_to=excluded.year_to,variant=excluded.variant,source_id=excluded.source_id`,
+          [
+            maintenanceDataset,
+            passageId,
+            ref.sourceId,
+            ref.make,
+            ref.model,
+            ref.yearFrom,
+            ref.yearTo,
+            ref.variant,
+            embeddingModel,
+            embeddingDimensions,
+            JSON.stringify(vector),
+            hash,
+            JSON.stringify(payload),
+          ],
         );
         count++;
       }
@@ -111,25 +71,21 @@ try {
         {
           status: "SEEDED",
           synthetic: true,
-          collection: maintenanceCollection,
+          table: "carproof_eval.maintenance_passages",
           embeddingModel,
           embeddingDimensions,
           passages: count,
-          index: maintenanceIndex,
-          next: "Wait until the Atlas index is queryable, then run npm run evaluate:rag. No live success is inferred from ingestion alone.",
         },
         null,
         2,
       ),
     );
   }
-} catch (e) {
+} catch {
   console.error(
-    e instanceof SetupError
-      ? e.message
-      : "Ingestion failed. Check connectivity, credentials, collection and index definition. Existing data was not deleted.",
+    "FAIL: ingestion failed; check DATABASE_URL, GEMINI_API_KEY, migrations and model access. No user data was deleted.",
   );
   process.exitCode = 1;
 } finally {
-  await mongoClient?.close();
+  await closeDatabase();
 }

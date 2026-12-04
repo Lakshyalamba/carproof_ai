@@ -1,14 +1,19 @@
 import { readFile } from "node:fs/promises";
 import { ReferenceSchema, matches, type Reference, type Case } from "./domain";
-import { demo, db } from "./store";
+import { demo } from "./store";
 import { embed } from "./providers";
+import {
+  vehicleFilter,
+  vectorQuery,
+  variants,
+  nearest,
+  type VehicleFilter,
+} from "./vector-store";
+export { vehicleFilter, vectorQuery } from "./vector-store";
 import {
   configurationBlockers,
   embeddingModel,
   embeddingDimensions,
-  maintenanceCollection,
-  maintenanceDataset,
-  maintenanceIndex,
 } from "./config";
 
 export type RetrievalState =
@@ -23,53 +28,21 @@ export type Retrieval = {
   variants: string[];
   executionMode: "demo" | "live";
   queryEmbedded: boolean;
-  atlasQueried: boolean;
+  postgresQueried: boolean;
   embeddingModel: string;
   embeddingDimensions: number;
-  collection: string;
+  table: string;
   sourceIds: string[];
-  filter: Record<string, unknown>;
+  filter: VehicleFilter;
   message?: string;
 };
-export function vehicleFilter(
-  c: Case,
-  variant = true,
-): Record<string, unknown> {
-  return {
-    make: c.make.trim(),
-    model: c.model.trim(),
-    yearFrom: { $lte: c.year },
-    yearTo: { $gte: c.year },
-    ...(variant ? { variant: c.variant.trim() } : {}),
-    dataset: maintenanceDataset,
-    embeddingModel,
-    embeddingDimensions,
-  };
-}
-export function vectorPipeline(c: Case, vector: number[]) {
-  return [
-    {
-      $vectorSearch: {
-        index: maintenanceIndex,
-        path: "embedding",
-        queryVector: vector,
-        numCandidates: 40,
-        limit: 4,
-        filter: vehicleFilter(c),
-      },
-    },
-    { $project: { embedding: 0, _id: 0 } },
-  ];
-}
 export interface RetrievalAdapters {
   mode: "demo" | "live";
   blockers: () => string[];
   fixtures: () => Promise<Reference[]>;
-  variants: (filter: Record<string, unknown>) => Promise<string[]>;
+  variants: (filter: VehicleFilter) => Promise<string[]>;
   embed: (query: string) => Promise<number[]>;
-  aggregate: (
-    pipeline: ReturnType<typeof vectorPipeline>,
-  ) => Promise<unknown[]>;
+  aggregate: (pipeline: ReturnType<typeof vectorQuery>) => Promise<unknown[]>;
 }
 export async function retrieve(
   c: Case,
@@ -82,10 +55,10 @@ export async function retrieve(
     variants: [],
     executionMode: a.mode,
     queryEmbedded: false,
-    atlasQueried: false,
+    postgresQueried: false,
     embeddingModel,
     embeddingDimensions,
-    collection: maintenanceCollection,
+    table: "carproof_eval.maintenance_passages",
     sourceIds: [],
     filter: vehicleFilter(c),
   };
@@ -127,12 +100,12 @@ export async function retrieve(
         vector.some((v) => !Number.isFinite(v))
       )
         throw Error("Embedding dimension mismatch");
-      result.atlasQueried = true;
+      result.postgresQueried = true;
       result.passages = ReferenceSchema.array().parse(
-        await a.aggregate(vectorPipeline(c, vector)),
+        await a.aggregate(vectorQuery(c, vector)),
       );
       if (result.passages.some((r) => !matches(r, c)))
-        throw Error("Atlas returned an out-of-scope reference");
+        throw Error("PostgreSQL returned an out-of-scope reference");
     }
     result.sourceIds = [...new Set(result.passages.map((r) => r.sourceId))];
     result.state = result.passages.length ? "matched" : "unavailable";
@@ -145,7 +118,7 @@ export async function retrieve(
       passages: [],
       sourceIds: [],
       message:
-        "Maintenance retrieval failed. Check Atlas connectivity, collection, queryable index and embedding configuration. No demo fallback was used.",
+        "Maintenance retrieval failed. Check PostgreSQL connectivity, migrations and Gemini embedding configuration. No demo fallback was used.",
     };
   }
 }
@@ -159,13 +132,8 @@ export function search(c: Case, query: string) {
     mode: demo ? "demo" : "live",
     blockers: configurationBlockers,
     fixtures: loadReferences,
-    variants: async (filter) =>
-      db!.collection(maintenanceCollection).distinct("variant", filter),
+    variants,
     embed,
-    aggregate: async (pipeline) =>
-      db!
-        .collection(maintenanceCollection)
-        .aggregate(pipeline, { maxTimeMS: 15000 })
-        .toArray(),
+    aggregate: nearest,
   });
 }
