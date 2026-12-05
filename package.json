@@ -15,14 +15,19 @@
     "evaluate:rag": "tsx scripts/evaluate-rag.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:import": "tsx scripts/import-data.ts",
-    "db:verify": "tsx scripts/verify-db.ts"
+    "db:verify": "tsx scripts/verify-db.ts",
+    "preview:503": "tsx scripts/preview-503.ts",
+    "fixtures:scans": "tsx scripts/scan-fixtures.ts",
+    "evaluate:scans": "tsx scripts/evaluate-scans.ts"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
+    "@napi-rs/canvas": "^1.2.1",
     "@vitejs/plugin-react": "latest",
     "dotenv": "latest",
     "express": "latest",
     "multer": "latest",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "pdfkit": "latest",
     "pg": "^8.23.1",

@@ -12,3 +12,6 @@ uploads/*
 
 data/backups/
 data/store.json.tmp
+
+data/scan-fixtures-manifest.json
+work/
