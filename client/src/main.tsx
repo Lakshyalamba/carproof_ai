@@ -239,6 +239,26 @@ function App() {
                               ? "Unknown reading"
                               : f.km.toLocaleString() + " km"}
                           </h3>
+                          {f.reviewReasons?.length ? (
+                            <p className="reviewstatus" role="status">
+                              Review required: {f.reviewReasons.join(" ")}
+                            </p>
+                          ) : null}
+                          {f.extractionMethod && (
+                            <small className="muted">
+                              {
+                                {
+                                  "gemini-text": "Text PDF · AI extraction",
+                                  "gemini-vision":
+                                    "Scanned page · AI transcription",
+                                  "external-ocr": "Scanned page · OCR",
+                                  "demo-text": "Demo · text extraction",
+                                  "demo-fixture":
+                                    "Demo · synthetic scan fixture",
+                                }[f.extractionMethod]
+                              }
+                            </small>
+                          )}
                           {f.corrected && (
                             <small className="muted">
                               Buyer-corrected fields · original excerpt
@@ -345,6 +365,23 @@ function App() {
                       >
                         {reply.text}
                       </p>
+                      {reply.retryable && (
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            void act(async () =>
+                              setReply(
+                                await api(
+                                  `/cases/${id}/questions`,
+                                  json({ question: reply.question }),
+                                ),
+                              ),
+                            )
+                          }
+                        >
+                          Retry question
+                        </button>
+                      )}
                       {reply.state === "ambiguous_variant" && (
                         <div
                           className="variantchoices"

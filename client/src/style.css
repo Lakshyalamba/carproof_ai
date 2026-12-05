@@ -580,3 +580,10 @@ aside .sidebarfoot {
   position: static;
   margin-top: 40px;
 }
+
+.reviewstatus {
+  color: #925517;
+  background: #fff6e8;
+  padding: 10px;
+  border-radius: 6px;
+}
