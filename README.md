@@ -16,7 +16,7 @@ npm run dev
 
 Open http://127.0.0.1:5173. Demo mode always uses local `data/store.json`, deterministic PDF extraction, synthetic references and a simulated agent, even if `DATABASE_URL` is configured. It does not exercise Gemini, PostgreSQL retrieval or OCR. The seed command replaces only the three named demo cases; other records are preserved.
 
-**The mileage mismatch** has a 58,000 km invoice dated 2025-06-14 and a 42,000 km listing dated 2026-11-20. Open both source buttons in the finding to view the original PDF page and excerpt. Create a case and upload `uploads/consistent-service.pdf` as a service invoice to exercise normal upload/processing. Accepted PDFs are at most 10 MB and checked by extension, MIME and header. Demo extraction recognizes ISO dates, `Registration:`, readings in km, `Work:` and `Notes:`. Scans require the separate OCR adapter.
+**The mileage mismatch** has a 58,000 km invoice dated 2025-06-14 and a 42,000 km listing dated 2026-11-20. Open both source buttons in the finding to view the original PDF page and excerpt. Create a case and upload `uploads/consistent-service.pdf` as a service invoice to exercise normal upload/processing. Accepted PDFs are at most 10 MB and checked by extension, MIME and header. Demo extraction recognizes ISO dates, `Registration:`, readings in km, `Work:` and `Notes:`. Scanned and mixed PDF pages use the configured Gemini model by default; no additional OCR provider is required.
 
 Ask **What maintenance might be due?** Maintenance citations open their exact source passage, scope metadata and supporting excerpt. Reference links are bound to case, answer request and passage, and expire after 30 minutes or server restart. Original PDF links retain stable document IDs and page numbers.
 
@@ -116,4 +116,63 @@ Open http://127.0.0.1:3001. Development uses http://127.0.0.1:5173 with Vite's A
 
 ## OCR verification is separate
 
-`OCR_URL` remains an optional HTTP provider accepting `POST {base64,mimeType}` and returning `{pages:[{page:1,text:"..."}]}`. `OCR_API_KEY` is sent as a bearer token when configured. No Gemini vision shortcut was added. Verify OCR separately with a synthetic scanned PDF and check its extracted fields and source pages. Text PDF tests, database tests and successful RAG checks do not verify OCR.
+`OCR_URL` remains an optional HTTP provider accepting `POST {base64,mimeType}` and returning `{pages:[{page:1,text:"..."}]}`. `OCR_API_KEY` is sent as a bearer token when configured. When OCR_URL is configured, only low-text pages are sent to it as single-page PDFs; its one-page result is mapped back to the original page. When OCR_URL is unset, the native Gemini scanned-page path is used. Verify OCR separately with a synthetic scanned PDF and check its extracted fields and source pages. Text PDF tests, database tests and successful RAG checks do not verify OCR.
+
+## Gemini availability and bounded retries
+
+Run the four-scenario live suite against the existing development database with:
+
+```sh
+DEMO_MODE=false npm run evaluate:rag
+```
+
+Ingestion is not needed again unless reference content or embedding configuration changes. A pass requires all four scenarios in the same run: Petrol, Diesel, variant clarification and no matching reference. Retrieval scope and answer grounding remain separate checks. Provider exhaustion is a **FAIL**, with safe HTTP status, attempt count and elapsed time in the report; missing configuration is **BLOCKED**. A service availability failure is not a bad-key diagnosis, evidence-grounding success or permission to use a fixture answer.
+
+Generation now has a single retry owner at the provider boundary. The installed SDK only activates retries when retry options are provided; its internal attempts are explicitly set to one so retry layers cannot multiply. The application makes at most four attempts per generation call, with a 60-second overall call deadline, a 20-second maximum per attempt, exponential backoff starting at one second (base capped at eight seconds), and 0.5–1.5x jitter. Transient statuses 408, 429, 500, 502, 503 and 504, connection failures and timeouts may retry. Invalid credentials/requests (including 400, 401 and 403) fail immediately. Retry-After seconds or HTTP dates take precedence when longer than backoff; a delay beyond the remaining deadline stops retries rather than sending an early request. The question's generation calls share a 120-second budget. Tools keep their existing bounded retrieval timeouts.
+
+Each automatic retry reuses the failed generation call's existing inputs, including completed tool responses and thought signatures. It never restarts the agent or repeats a successful retrieval. JSON/schema/vehicle/citation validation is not retried or bypassed. After exhaustion, the UI displays temporary unavailability and **Retry question**, which submits that original question as a new request. This explicit user retry can refresh evidence; it is separate from the automatic provider retry.
+
+The local `.env` remains in demo mode. Use command-level `DEMO_MODE=false` overrides for live checks. The optional external OCR_URL provider remains separately unverified; native Gemini scanned-PDF checks are described below.
+
+For a safe, explicit UI failure/retry check, stop the normal API, then run:
+
+```sh
+npm run preview:503
+# In another terminal, serve the existing UI:
+npx vite --host 127.0.0.1
+```
+
+Open http://127.0.0.1:5173, select the seeded mileage case and submit a maintenance question. The first request uses a stub Gemini client and exhausts simulated 503 retries after completing fixture tools; **Retry question** returns a fixture answer and clickable reference. Every response says **SIMULATED** and never counts as live verification. This separate development harness is not loaded by `npm run dev` or `npm start`. Stop it before starting the real API again.
+
+Verified on 2026-12-05: all four scenarios passed in one live Gemini/Neon run, with retrieval scope and answer grounding checked separately and citation links resolved. A live UI maintenance answer opened its source passage. The separate simulated-503 UI check showed exhaustion and successfully retried the original question after the input field was edited. Lint, type checks, 28 tests, three original demo cases, all four fixture RAG scenarios and the production build passed. The external OCR_URL integration is separate from the Gemini scanned-PDF verification below. This records a successful run, not a guarantee of future provider availability.
+
+## Scanned and mixed PDFs
+
+The normal upload endpoint accepts unencrypted PDFs up to **10 MB and 50 pages**, including image-only scans and mixed text/scanned PDFs. Images must be wrapped in a PDF; standalone JPEG/PNG uploads are not accepted. Pages with fewer than 40 usable letters/digits (or excessive replacement characters) are routed to the visual path individually. Text pages retain the existing structured text extraction. Gemini receives only each low-text page as a single-page PDF; the server assigns the original uploaded page number to its facts. Source links continue to open the unmodified original PDF at that page.
+
+The default `GEMINI_GENERATION_MODEL` supports [PDF input and structured output](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite). Configure `GEMINI_API_KEY` server-side and `DATABASE_URL` for live storage; no new paid OCR provider is needed. Each generation uses the existing bounded retry policy. Dates, integer odometer readings, identifiers and service-item arrays are validated. Scan results include per-field readability, a transcription and supporting excerpt; uncertain/redacted values are forced to unknown rather than inferred. Such documents enter **review** with source citations. Unknown readings are excluded from deterministic mileage comparisons. Buyer corrections retain the original page/excerpt and clear only resolved review reasons.
+
+```sh
+# Generate synthetic PDFs and verify which pages have no text layer:
+npm run fixtures:scans
+
+# Explicit fixture-only upload verification; no Gemini/Neon calls:
+npm run evaluate:scans -- --demo
+
+# Real provider verification through the same normal case/upload/status routes:
+DEMO_MODE=false npm run evaluate:scans
+
+# Existing live RAG regression suite:
+DEMO_MODE=false npm run evaluate:rag
+
+# Live UI (the local .env remains DEMO_MODE=true):
+DEMO_MODE=false npm run dev
+```
+
+The scan evaluator creates synthetic cases and uploads the files through `POST /api/cases/:id/documents`, waits for `ready`/`review`/`failed`, and verifies values, processing methods, findings and original-page citation links. It reports four scenarios separately: a readable image-only invoice, a two-page mixed history, an unreadable mileage plus newer listing (no false discrepancy), and a 58,000 km scanned invoice on **page 2** versus a newer 42,000 km listing on **page 1**. It never logs document contents or credentials. Live failures report the affected scenario and safe provider HTTP status where available; fixtures are never counted as live verification. Exit codes are 0 pass, 1 failed, 2 blocked.
+
+Fixtures are generated under `uploads/scan-fixtures/`. The image-only invoices have **zero extractable text characters**; the mixed PDF has a text first page and an image-only second page. The deliberately obscured odometer contains no hidden digits to recover. These files and the generated hash manifest are ignored by Git. Demo scan facts are available only for exact hashes from this synthetic manifest, with a visible demo label; arbitrary scans remain unknown/review in demo mode. This preserves credential-free operation without pretending it performed OCR.
+
+The optional external `OCR_URL` adapter is retained, with bounded HTTP retries and per-page remapping, but requires its own provider and separate verification. Gemini vision transcription is not a guarantee of reading accuracy. Poor scans, handwriting, missing data and uncertainty require comparison against the original page; the automatic low-text heuristic does not guarantee discovery of every raster field on a page with an otherwise substantial text layer.
+
+Verified on 2026-12-05: `DEMO_MODE=false npm run evaluate:scans` passed all four scenarios in one run using native Gemini PDF input and Neon persistence (run `a016c4`). Image-only fixtures had zero extractable text; mixed evidence retained pages 1 and 2; obscured mileage remained unknown/review without an alert; 58,000 → 42,000 km produced a finding citing scanned page 2 and listing page 1. Citation requests returned byte-identical original PDFs. The four live RAG regression scenarios also passed together, with scope and grounding checked separately. Lint, type checks, 36 tests, three original demo cases, four demo RAG cases, four demo scan cases and the production build passed. UI checks opened both mileage source excerpts at their original page numbers and showed unknown mileage/review correctly. The in-app browser's embedded native PDF pane was blank, so visual rendering inside that pane remains a browser limitation; the original-file links and page targets were verified. The external OCR_URL service was not configured or live-verified. Local `.env` remains `DEMO_MODE=true`.
