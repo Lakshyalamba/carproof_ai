@@ -182,6 +182,9 @@ if (blockers.length) {
         report.toolsCalled = answer.trace.toolsCalled;
         report.llmCalls = answer.trace.llmCalls;
         report.providerStatus = answer.trace.providerStatus;
+        report.providerAttempts = answer.trace.providerAttempts;
+        report.providerElapsedMs = answer.trace.providerElapsedMs;
+        report.groundingFailure = answer.trace.groundingFailure;
         report.agentRetrievedSourceIds = answer.trace.retrievals.flatMap(
           (r: any) => r.sourceIds,
         );

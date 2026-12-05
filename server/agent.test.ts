@@ -249,3 +249,27 @@ test("temporary Gemini failures expose safe status without leaking raw provider 
   assert.match(r.text, /temporarily unavailable/);
   assert.ok(!JSON.stringify(r).includes("private-provider-details"));
 });
+
+test("final JSON schema separates maintenance references from the document namespace", async () => {
+  const { a } = await setup();
+  const original = a.complete;
+  const requests: any[] = [];
+  a.complete = async (body, context) => {
+    requests.push(structuredClone(body));
+    return original(body, context);
+  };
+  const result = await runAnswer(c, question, a);
+  assert.equal(result.state, "answered");
+  const schema = requests.at(-1).config.responseJsonSchema;
+  assert.equal(schema.properties.citations.maxItems, 0);
+  assert.ok(
+    schema.properties.references.items.properties.passageId.enum.includes(
+      "cp-swift-petrol-1:0",
+    ),
+  );
+  assert.ok(
+    !schema.properties.references.items.properties.passageId.enum.includes(
+      "cp-swift-diesel-1:0",
+    ),
+  );
+});

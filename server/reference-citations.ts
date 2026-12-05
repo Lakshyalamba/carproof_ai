@@ -15,6 +15,26 @@ export const AnswerSchema = z.object({
     z.object({ passageId: z.string().min(1), excerpt: z.string().min(1) }),
   ),
 });
+// Constrain generation to the evidence namespace actually returned by this request.
+// The independent validation below remains authoritative.
+export function answerJsonSchema(evidence: Citation[], passages: Reference[]) {
+  const schema = z.toJSONSchema(AnswerSchema) as any;
+  const documents = schema.properties.citations;
+  if (!evidence.length) documents.maxItems = 0;
+  else
+    documents.items.properties.documentId.enum = [
+      ...new Set(evidence.map((c) => c.documentId)),
+    ];
+  const references = schema.properties.references;
+  if (!passages.length) references.maxItems = 0;
+  else {
+    references.minItems = 1;
+    references.items.properties.passageId.enum = [
+      ...new Set(passages.map((p) => p.passageId)),
+    ];
+  }
+  return schema;
+}
 export type AgentOutput = z.infer<typeof AnswerSchema>;
 export type ReferenceCitation = Reference & { excerpt: string; url: string };
 // Bind source links to precisely the passages cited in this request, never a new search.
