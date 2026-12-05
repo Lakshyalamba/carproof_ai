@@ -11,6 +11,16 @@ export const FactSchema = z.object({
   page: z.number().int().positive(),
   excerpt: z.string().min(1),
   corrected: z.boolean().optional(),
+  extractionMethod: z
+    .enum([
+      "gemini-text",
+      "gemini-vision",
+      "external-ocr",
+      "demo-text",
+      "demo-fixture",
+    ])
+    .optional(),
+  reviewReasons: z.array(z.string()).optional(),
 });
 export type Fact = z.infer<typeof FactSchema>;
 export type Doc = {
@@ -59,6 +69,17 @@ export function findings(docs: Doc[]): Finding[] {
       severity: "review",
       citations: records.map((r) => cite(r.d, r.f)),
     });
+  for (const d of docs) {
+    const reviewed = d.facts.filter((f) => f.reviewReasons?.length);
+    if (reviewed.length)
+      out.push({
+        title: "Extracted fields need review",
+        detail:
+          "Some fields are unknown or uncertain. Compare them with the original source pages before relying on this record.",
+        severity: "review",
+        citations: reviewed.map((f) => cite(d, f)),
+      });
+  }
   for (let i = 0; i < records.length; i++)
     for (let j = i + 1; j < records.length; j++) {
       const a = records[i],
@@ -80,7 +101,7 @@ export function findings(docs: Doc[]): Finding[] {
     !docs.some(
       (d) =>
         d.kind === "service" &&
-        d.status === "ready" &&
+        (d.status === "ready" || d.status === "review") &&
         d.facts.some((f) => f.date),
     )
   )
