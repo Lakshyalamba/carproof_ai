@@ -1,8 +1,10 @@
+import { publicDemo } from "./portfolio";
 import "dotenv/config";
 import pg from "pg";
-const connection = process.env.DATABASE_URL
-  ? new URL(process.env.DATABASE_URL)
-  : null;
+const connection =
+  !publicDemo && process.env.DEMO_MODE === "false" && process.env.DATABASE_URL
+    ? new URL(process.env.DATABASE_URL)
+    : null;
 if (connection?.searchParams.get("sslmode") === "require")
   connection.searchParams.set("sslmode", "verify-full");
 export const pool = connection
