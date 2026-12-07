@@ -15,3 +15,8 @@ data/store.json.tmp
 
 data/scan-fixtures-manifest.json
 work/
+
+data/demo-store.json
+data/demo-store.json.tmp
+
+release/
