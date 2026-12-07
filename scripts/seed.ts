@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { mutate } from "../server/store";
 import type { Case, Doc } from "../server/domain";
 export async function seed() {
-  await mkdir("uploads", { recursive: true });
+  await mkdir("uploads/demo", { recursive: true });
   const cases: Case[] = [
     {
       id: "mileage",
@@ -58,7 +58,7 @@ export async function seed() {
           ];
     for (const r of records) {
       const id = `${c.id}-${r.kind}`,
-        file = `uploads/${id}.pdf`;
+        file = `uploads/demo/${id}.pdf`;
       const excerpt = `SYNTHETIC DEMO DOCUMENT\n${r.kind.toUpperCase()} | ${r.date}\n2019 Maruti Suzuki Swift Petrol\n${r.identity ? "Registration: " + r.identity : "Registration unavailable"}\nOdometer: ${r.km} km\n${r.kind === "service" ? "Work: Engine oil; Oil filter" : "Notes: Verify records with seller."}`;
       await new Promise<void>((resolve) => {
         const p = new PDFDocument();
