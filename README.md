@@ -36,7 +36,7 @@ npm run db:verify
 - `db:import` reads the existing `data/store.json` (or `--file=/absolute/path/export.json`). It is idempotent for identical records and aborts on different content using the same ID. It does not delete source files or replace unrelated target data.
 - `db:verify` tests real case/document/page/fact storage and metadata-filtered cosine queries on Neon using **synthetic test vectors**, then rolls back its probe rows. It does not call Gemini and never counts as a live RAG pass.
 
-Cases live in `app_cases`, documents in `app_documents`, original page relationships in `document_pages`, and ordered, schema-validated source facts in `extracted_facts`. Findings are recomputed deterministically. Existing logical owners are retained; records without an owner use `CASE_OWNER_ID=local`. Reads are scoped to this configured owner. This remains a loopback, single-user MVP; this setting is not a replacement for authenticated multi-user authorization.
+Cases live in `app_cases`, documents in `app_documents`, original page relationships in `document_pages`, and ordered, schema-validated source facts in `extracted_facts`. Findings are recomputed deterministically. Existing logical owners are retained. Live HTTP reads and writes now use the server-verified Neon Auth session (`user:<id>`), never `CASE_OWNER_ID`. Legacy owners remain inaccessible to new accounts until explicitly reassigned with the documented claim command below.
 
 See [MIGRATION.md](MIGRATION.md) for data inventory and separately migrating an older remote database. Uploaded PDFs remain on disk; copy the files as well if moving the app to another machine.
 
@@ -176,3 +176,208 @@ Fixtures are generated under `uploads/scan-fixtures/`. The image-only invoices h
 The optional external `OCR_URL` adapter is retained, with bounded HTTP retries and per-page remapping, but requires its own provider and separate verification. Gemini vision transcription is not a guarantee of reading accuracy. Poor scans, handwriting, missing data and uncertainty require comparison against the original page; the automatic low-text heuristic does not guarantee discovery of every raster field on a page with an otherwise substantial text layer.
 
 Verified on 2026-12-05: `DEMO_MODE=false npm run evaluate:scans` passed all four scenarios in one run using native Gemini PDF input and Neon persistence (run `a016c4`). Image-only fixtures had zero extractable text; mixed evidence retained pages 1 and 2; obscured mileage remained unknown/review without an alert; 58,000 → 42,000 km produced a finding citing scanned page 2 and listing page 1. Citation requests returned byte-identical original PDFs. The four live RAG regression scenarios also passed together, with scope and grounding checked separately. Lint, type checks, 36 tests, three original demo cases, four demo RAG cases, four demo scan cases and the production build passed. UI checks opened both mileage source excerpts at their original page numbers and showed unknown mileage/review correctly. The in-app browser's embedded native PDF pane was blank, so visual rendering inside that pane remains a browser limitation; the original-file links and page targets were verified. The external OCR_URL service was not configured or live-verified. Local `.env` remains `DEMO_MODE=true`.
+
+
+## Embedded evidence PDF viewer
+
+Document citations now render the exact original page with the existing PDF.js dependency and a Vite-bundled worker (`pdf.worker.min-*.mjs`). The previous iframe depended on native PDF support, which displayed a blank pane in the Codex in-app browser despite a valid 200 PDF response and nonzero frame dimensions. The app now fetches private bytes through its shared same-origin `/api` request helper and unchanged authorized document route; no document is copied into public assets or logged. Deploy the complete `dist` directory, including the worker asset.
+
+The source panel shows the filename, original page number, excerpt, loading/error state, retry action and original-file fallback. Its evidence selector switches original pages; fit-width and 150%/200% zoom work on mobile. Each selection renders into its own canvas, aborts superseded fetches, cancels render tasks and destroys PDF resources on completion/change/close. Resizing and zoom use CSS over the rendered page, avoiding repeated file loads. Maintenance references retain their excerpt panel.
+
+Verification on 2026-12-05 in the same Codex in-app browser: visibly read **58000 km** on `mixed-history.pdf` page 2 and **Odometer: 42000 km** on `newer-listing.pdf` page 1 in development and production builds. Production was served by the normal Express app (with a temporary local forwarding proxy for fault injection). Rapid switching while the scanned-file request was delayed 2.5 seconds kept the final selected listing visible. A simulated PDF HTTP 503 showed an error with the excerpt and fallback link intact; retry recovered after removing the fault. A 390×844 viewport rendered the invoice, with 200% zoom making its mileage readable. A live maintenance question still opened its cited synthetic reference excerpt. Lint, type checks, 36 tests, the three original demo cases, four demo RAG scenarios, four demo scan scenarios and production build passed. The build reports a PDF.js bundle-size advisory; no native PDF plugin is required. The local `.env` default remains demo mode.
+
+Repeat checks with `npm run dev`, then `npm run build` and `npm start` (open http://127.0.0.1:3001 for the production UI). Use a command-level `DEMO_MODE=false` override only to inspect the existing live synthetic cases. Click the scanned-mileage finding's service page 2 and listing page 1 citations and inspect the displayed page pixels, then switch quickly using **Evidence page**. To test failure, use a local test proxy or browser network controls to return an error for a synthetic document file request; do not remove stored documents. RAG/extraction provider evaluation commands above remain unchanged.
+
+## Buyer Report and inspection checklist
+
+Select **Buyer Report** inside a case. It answers “What should I verify before I pay for this car?” with document coverage, **Discrepancies**, **Missing evidence** and **Maintenance follow-up**. Seller questions come from existing backend findings; no generation call rewrites deterministic mileage checks. Every mileage item retains the backend severity and both original citations. Missing identity/variant and unreadable or unprocessed evidence remain explicit follow-ups. Consistent readings describe only the documents reviewed, without a purchase verdict or score.
+
+Mark a follow-up addressed, add an optional private note (up to 1,000 characters), and click **Save follow-up**. Progress is stored per case in `buyerReport` within the existing case JSON payload: isolated synthetic `data/demo-store.json` in demo and `app_cases.payload` in live mode. No SQL migration is required. The live update uses the existing workspace transaction lock and owner predicate, updating only that case payload rather than rewriting documents. Evidence/vehicle changes invalidate saved fingerprints and make addressed items need review again; notes remain available. An outdated save returns HTTP 409. Case ownership is enforced for report reads, writes and reference excerpts. The sign-in update below replaces fixed live HTTP ownership with verified per-user sessions. `CASE_OWNER_ID` remains a legacy CLI import default only.
+
+Successful grounded maintenance answers from the existing question endpoint are saved with their already-validated passages and execution mode. Reports reuse that snapshot without another LLM call. The report's source links remain available after a reload/server restart and are scoped to the case and current evidence version. Changed documents or variant hide stale intervals until a new maintenance answer is requested. Historical Q&A from before report storage was introduced needs to be asked once to create a saved snapshot. Synthetic sources remain labeled, and no estimates or service completion are inferred. Private notes are not part of the evidence sent to the maintenance agent.
+
+**Preview printable report** hides the private checklist forms and raw PDF previews, leaving vehicle details, coverage, findings, seller questions, progress states, source filenames/pages and maintenance sections. **Print / save PDF** then invokes the browser print dialog. Print CSS also hides dashboard navigation and overlays. Notes and original uploaded PDFs are excluded by default. In the connected in-app browser and Chrome automation, native print-dialog inspection was unavailable; the in-app printable preview was visually verified, including source names/pages and hidden notes. Final native print pagination/save-to-PDF remains a manual browser check.
+
+Verification commands (local `.env` remains `DEMO_MODE=true`):
+
+```sh
+npm run lint
+npm run typecheck
+npm test
+DEMO_MODE=true npm run evaluate
+npm run evaluate:rag -- --demo
+npm run evaluate:scans -- --demo
+npm run build
+npm start # production UI at http://127.0.0.1:3001
+# Optional configured live UI; no environment file changes:
+DEMO_MODE=false PORT=3004 npm start
+```
+
+Verified on 2026-12-05: the mileage report showed the specific 58,000/42,000 km seller question; its scanned invoice page 2 and listing page 1 visibly rendered via the existing PDF.js panel. Addressed state and a synthetic private note survived reload in both local demo storage and live Neon. Missing-evidence and consistent-history wording, production UI, 390×844 mobile layout, and printable preview source labels/note exclusion were checked. A live Gemini maintenance answer was saved to the report, and its synthetic Petrol source excerpt opened through the report before and after reload. Focused tests cover persistence across app recreation, stale saves, regenerated items, case isolation, forbidden cross-owner reads/writes/citations and maintenance snapshot invalidation. Retrieval and extraction paths are unchanged; their demo suites were rerun rather than repeating unrelated live ingestion/extraction checks.
+
+
+## Private beta sign-in and workspaces
+
+The local live app now uses **Neon Managed Better Auth** through the pinned `@neon/auth` 0.8 server toolkit and a small Express adapter. Auth was enabled on the existing `carproof-ai` development branch (`br-weathered-leaf-bftco6hw`, database `carproof`); the existing database, provider keys and evidence were reused. No application was published. This follows the SDK's [framework-adapter guide](https://github.com/neondatabase/neon-pkgs/tree/main/packages/auth) and [managed auth setup](https://neon.com/docs/auth/quick-start/react).
+
+Set these **server-side** in the ignored local `.env`:
+
+- `DATABASE_URL`: the existing Neon development database.
+- `NEON_AUTH_BASE_URL`: the branch's Managed Better Auth URL (already configured locally).
+- `NEON_AUTH_COOKIE_SECRET`: at least 32 characters; a random secret has been generated locally with mode 0600. For a new environment generate one locally, never paste it in chat.
+- `AUTH_ALLOWED_ORIGINS`: the exact loopback origins used by the app and Vite. Defaults in `.env.example` cover 127.0.0.1 ports 3001, 5173 and 3004, plus localhost 3001/5173. Register them in Neon Auth if localhost is disabled on another branch.
+
+The Express proxy exposes only the supported email sign-in/sign-up, sign-out and email verification/reset methods. Managed sessions use Secure, HTTP-only, SameSite cookies. Every private API request validates the current upstream session with cookie caching bypassed, including original PDF requests. No session token is returned in app response JSON or stored in browser storage. Auth responses, PDFs and private API data use `Cache-Control: no-store`. Auth mutations and authenticated writes check the request Origin. Login attempts are bounded locally and by the provider. The SDK logs are silenced rather than logging upstream payloads. The auth toolkit is beta, pinned to `~0.8.2`; reverify the adapter when upgrading.
+
+Ownership comes only from the verified session ID, prefixed `user:` to keep it separate from legacy owners. Async request context carries that owner through case access, background extraction, retries, original PDF reads, tools, Q&A, saved answer references, reports, progress and private notes. Client-supplied owner fields are ignored. The server's data-access queries scope cases/documents/facts/answers to that owner. Known foreign IDs return 404; anonymous private requests return 401. There is no unauthenticated live demo fallback. Saved Q&A is persisted in versioned migration **003** (`app_answers`), with case ownership checked before answers or reference excerpts are resolved. The original citation validation stays active; its final schema now also constrains document excerpts/pages to captured evidence.
+
+Sign-out clears the entire case UI, PDF resources, answers and private notes immediately, revokes the managed session, and notifies other same-origin tabs. Page-hide clears private React state; page-show revalidates before restoring the workspace. Responses from an obsolete session are discarded. The normal request helper checks the server identity header to avoid showing data after a cookie/account switch. Browser Back cannot restore the signed-out account's private dashboard.
+
+### Local startup and migration
+
+```sh
+npm install
+# Applies only versioned application migrations; Managed Auth owns neon_auth.
+npm run db:migrate
+# Credential-free, synthetic-only local demo (default .env mode):
+npm run dev
+# Authenticated live production UI on loopback:
+npm run build
+DEMO_MODE=false PORT=3004 npm start
+# Open http://127.0.0.1:3004 and create/sign in to your own account.
+```
+
+New environments without configured Auth show a setup error for live mode, never the legacy owner. The configured development Auth branch currently permits email/password sign-up without requiring email verification, allowing reserved-domain synthetic test accounts. The app includes an email-code verification control for a real account. Email must be verified before the legacy claim command succeeds. No OAuth, account linking or invite system was added in this focused phase.
+
+### Legacy cases: explicit reassignment only
+
+Existing `app_cases.owner_id`, case IDs, document relationships, report progress, private notes and original file references were **not** reassigned during sign-in setup. No new account receives `local` cases automatically. The historical `data/store.json` file is also preserved; the demo no longer opens it. New synthetic demo data is isolated in ignored `data/demo-store.json`, with newly seeded originals under `uploads/demo/`. Demo startup seeds the three synthetic cases if this isolated store is empty. Other old uploads remain untouched.
+
+To claim only your selected legacy cases:
+
+1. Sign in to the local live app with your real email and use **Verify email before claiming legacy cases** to complete the managed email-code flow.
+2. While signed in, open `/api/session` in that same origin and obtain your own `user.id` (it contains no session tokens).
+3. Run a dry run with explicit case IDs, then repeat with `--apply` only after reviewing the selection:
+
+```sh
+DEMO_MODE=false npm run claim:legacy -- --user-id YOUR_USER_ID --email YOUR_VERIFIED_EMAIL --from-owner local --case-id mileage --case-id consistent --case-id missing
+# Repeat the exact reviewed command with --apply to commit the reassignment.
+```
+
+The command checks the actual `neon_auth.user` row and verified email, requires every listed case to belong to the named legacy owner, and uses the existing mutation lock plus a transaction. It refuses to transfer another `user:` workspace. It changes only owner metadata on the selected cases; documents, notes and saved answers remain attached. There is no HTTP claim endpoint. Test accounts were not used to claim any legacy data.
+
+### Repeatable verification
+
+```sh
+npm run lint
+npm run typecheck
+npm test
+DEMO_MODE=true npm run seed
+DEMO_MODE=true npm run evaluate
+npm run evaluate:rag -- --demo
+npm run evaluate:scans -- --demo
+npm run build
+# With the local live app running on 3004:
+npm run evaluate:auth
+```
+
+`evaluate:auth` creates or reuses two reserved-domain synthetic accounts and keeps random credentials only in ignored `.env.auth-test.json` (mode 0600). It uses real managed sessions and the normal HTTP endpoints for case creation, Gemini text extraction, original file access, saved Q&A, notes, cross-account denial, unauthenticated denial, CSRF and sign-out cookie replay. Provider grounding is reported independently: a failed/blocked generation is not counted as a full pass. The test never logs credentials, session cookies or original PDF text. Synthetic account/data records are retained in development for review.
+
+Live `evaluate:rag` and `evaluate:scans` now require `AUTH_EVAL_EMAIL` and `AUTH_EVAL_PASSWORD` for an existing synthetic account (set them in an ignored local env file), in addition to provider/database/Auth configuration. They sign in to the application and scope evaluation cases to that account. Missing configuration is reported BLOCKED; there is no fixed-owner bypass. Demo commands need no credentials. `AUTH_EVAL_BASE_URL` optionally changes the auth evaluation target from 127.0.0.1:3004.
+
+Native print controls were attempted in the connected in-app browser but were not operable through its controls. The production authenticated report's printable preview, source filename/page labels, and private-note exclusion were visually checked. **No actual printed PDF was saved or inspected**; final native pagination remains a manual browser check.
+
+Private-beta verification: 45 tests, lint, type checks, three demo evaluations, four demo RAG scenarios, four demo scan scenarios and the production build passed. The authenticated live RAG suite passed all four scenarios in one run with separate retrieval-scope and grounding checks. Real Managed Auth HTTP sessions passed the two-account isolation suite, including live text-PDF extraction, saved maintenance answers, private notes and revoked-cookie rejection. In the production UI, separate synthetic accounts, sign-out/back navigation, note persistence, the PDF viewer and print-preview privacy were checked. The fresh credential-free demo visibly rendered both 58,000 km and 42,000 km source pages. Native printed-PDF pagination remains unverified as noted above.
+
+## Portfolio demo (read-only, no cloud credentials)
+
+The public portfolio service is deliberately separate from signed-in workspaces. It serves exactly one allowlisted synthetic mileage case from `portfolio-data/store.json`, never the developer demo store or PostgreSQL. Cookies do not change this dataset. Case creation, uploads, retries, corrections, variant changes, checklist writes and auth proxy calls are rejected with HTTP 403. Questions and maintenance searches run the existing fixture providers; results are transient and never saved to another visitor's report. Synthetic maintenance intervals and parts estimates are not OEM guidance. There is no public link into a private workspace.
+
+Requires Node.js 22.13+ (or Node.js 24+) and npm. From the project root:
+
+```sh
+npm ci
+npm run lint
+npm run typecheck
+npm test
+DEMO_MODE=true npm run evaluate
+npm run evaluate:rag -- --demo
+npm run evaluate:scans -- --demo
+npm run build:portfolio
+# build:portfolio also produces the clean release/carproof-portfolio.tar.gz archive.
+PORT=3005 npm run preview:portfolio
+# In another terminal, while that production service runs:
+npm run evaluate:portfolio
+```
+
+Open `http://127.0.0.1:3005/demo?case=mileage`. A direct link to the report is `http://127.0.0.1:3005/demo?case=mileage#buyer-report`; refreshing either works. The portfolio uses the production frontend and bundled PDF.js worker, same-origin `/api` routes and authorized-file route with a synthetic-only store. `PUBLIC_DEMO=true` refuses `DEMO_MODE=false`. Local `.env` still defaults to the normal demo; these commands override mode only for the portfolio process. Private live mode continues to require verified Managed Auth sessions.
+
+`build:portfolio` creates **`release/portfolio/`** using an explicit file allowlist: production `dist/`, runtime server TypeScript, package files, two synthetic source PDFs, a generated synthetic store, and the existing synthetic reference/parts catalogs. It excludes `.env*`, real uploads, local stores, credentials, test accounts and work logs. The scan on original page 2 has no text layer; its displayed facts are precomputed synthetic fixtures, not a new live extraction claim. Existing user data is untouched. Do not deploy the repository root or copy the developer uploads directory. Runtime TypeScript uses `tsx`, so install dev dependencies as shown below.
+
+### Eventual deployment (not published by this task)
+
+Deploy the **contents of `release/portfolio/`** as one Node web service, not a static-only site. Run:
+
+```sh
+npm ci --include=dev
+PUBLIC_DEMO=true DEMO_MODE=true HOST=0.0.0.0 PORT=3001 npm start
+```
+
+Use the host's assigned `PORT` instead of 3001 when required. Set `PUBLIC_DEMO=true`, `DEMO_MODE=true`, and `HOST=0.0.0.0` in its environment; **do not add Gemini, Neon or Auth secrets**. Put HTTPS in front of this service, route all paths to it without rewriting `/api`, and keep the working directory at the artifact root. Health check: `GET /api/session` returns demo mode with `publicDemo: true`. Sample PDFs stay outside `dist/` and are read through `/api/documents/:id/file`. No persistent volume or database is needed. Keep any future private beta on a separate origin/service with its own secrets and storage. The artifact is prepared locally; choosing a host, reviewing its free-tier limits, publishing and testing the final HTTPS URL remain explicit later steps.
+
+### Recording walkthrough (about one minute)
+
+1. Open `/demo?case=mileage`: “CarProof turns conflicting vehicle records into evidence-backed questions before you pay.” Point out the synthetic, read-only label.
+2. Open **scanned-invoice.pdf · p. 2** in the overview comparison. Read the scanned **58,000 km** dated 2025-06-14. Close it.
+3. Open **listing.pdf · p. 1** in the overview comparison. Read **42,000 km** dated 2026-11-20. “This is a discrepancy to investigate, not proof of tampering.”
+4. Open the **Buyer Report** tab and read the specific seller question asking for an explanation and a dated odometer photo or updated service record.
+5. Preview the printable report. Point out original source filenames/pages and separate discrepancy, missing-evidence and maintenance follow-up groups. Private notes and raw PDF pages are excluded. The public sample cannot be edited.
+6. Optional: ask a maintenance question and point out that the answer/reference is fixture-based synthetic content. Explain that the separate private application supports authenticated uploads and live Gemini/Neon workflows.
+
+Native printed-PDF verification must be reported separately from the on-screen printable preview; a working print button does not establish pagination quality.
+
+Portfolio verification (2026-12-07): lint, type checks, 46 tests, three demo evaluations, four demo RAG cases, four demo scan cases, the production build, and `evaluate:portfolio` passed. The artifact ran after its own `npm ci --include=dev` with no environment file. In the in-app browser, the actual rendered scanned page 2 showed 58,000 km and listing page 1 showed 42,000 km. The report's seller question, source labels, mobile layout and note exclusion were visually checked; direct report-link refresh worked. A second tab on `localhost` (separate cookie origin from `127.0.0.1`, not a second browser profile) opened the original sample; independent HTTP clients also confirmed immutable state. Native Print / save PDF did not return through the in-app controls; **no actual printed PDF was produced or inspected**. Final HTTPS-host and native pagination checks remain open.
+
+The separate live `evaluate:auth` regression also passed with two real Managed Auth sessions: synthetic PDF upload/extraction, original citation reads, saved grounded Gemini maintenance Q&A, private notes, cross-account and unauthenticated rejection, sign-out revocation and sign-in restoration. Public-demo verification remains credential-free; live-session results are not used to claim live extraction inside the public fixture demo. The prepared `release/carproof-portfolio.tar.gz` contains the clean allowlisted artifact without runtime dependencies.
+
+
+### Deployment attempt — blocked pending host connection
+
+No public URL or deployed version exists from this attempt. The prepared archive was inspected before uploading: it contains 32 allowlisted files (including the manifest), exactly one synthetic mileage case, two synthetic PDFs, frontend assets and the bundled PDF.js worker, runtime server code and package files. Environment files, configured secret values, private stores, real uploads, saved answers and private notes were absent. macOS AppleDouble metadata was removed; future `npm run build:portfolio` runs now create the archive directly from the manifest allowlist with metadata copying disabled.
+
+Historical deployment-attempt archive SHA-256: `f75fc3d532cd1b02dc5c2fb60ab13a4319b94bc5b5d6d126233d89329fd4abf7` (superseded by the frontend redesign release).
+
+The available Sites host accepts static output or a Cloudflare Worker, not the prepared Express Node service. No authenticated Node-host CLI/configuration was found. Render and Railway integrations were discovered but were not connected; Render was suggested as the next connection. Install/connect **Render** through the app and complete its account sign-in/consent. Do not paste provider keys into chat. No archive has been uploaded, no service has been created and no billing has been accepted. Once connected, choose a free Node service if the account offers one; stop for user input if billing is required.
+
+Redeployment preparation remains:
+
+```sh
+npm run build:portfolio
+# Upload only release/carproof-portfolio.tar.gz to the connected Node host.
+# At the extracted artifact root:
+npm ci --include=dev
+# Set PUBLIC_DEMO=true, DEMO_MODE=true, HOST=0.0.0.0 in host settings.
+# Leave the host-assigned PORT intact; npm start reads it automatically.
+npm start
+# From the local project, after obtaining the actual HTTPS origin:
+PORTFOLIO_BASE_URL=https://YOUR_DEPLOYED_ORIGIN npm run evaluate:portfolio
+```
+
+Do not deploy the repository root, add Gemini/Neon/Auth secrets, or attach the private workspace database. Public HTTPS direct-link refresh, visible PDF page rendering, seller question, synthetic maintenance labeling, mobile usability and read-only isolation remain **not run** because publishing is blocked. Actual Save as PDF pagination is also unverified; local printable-preview results above are not public HTTPS results.
+
+
+## Frontend redesign
+
+The app now uses a warm neutral/white/navy visual system with a blue accent, readable review/discrepancy labels and visible keyboard focus. The public root explains the product and links to the read-only sample. The case workspace has **Overview**, **Documents**, **Maintenance Q&A** and **Buyer Report** views; their hashes survive refresh. Private sign-in opens the case list; empty workspaces have a Create case action. Vehicle creation and field correction use native focus-managed dialogs. Evidence opens with the finding and excerpt alongside PDF.js on desktop and a full-height zoomable layout on phones. Seller actions precede document coverage in the report, and private notes remain excluded from print.
+
+Run `npm run build:portfolio`, then `PORT=3005 npm run preview:portfolio`; open `http://127.0.0.1:3005/` or `/demo?case=mileage`. The refreshed archive is `release/carproof-portfolio.tar.gz`. No publishing is performed by these commands. The inventory, page-by-page verification and screenshot index are in [docs/frontend-redesign.md](docs/frontend-redesign.md).
+
+Verification: lint, type checks, 46 tests, demo evaluations and production build passed. Real Managed Auth sessions verified synthetic case creation, Gemini text-PDF extraction, original evidence viewing, checklist/note persistence and account separation. Fixture UI checks separately covered missing variants, no reference, unreadable fields, processing/failed extraction and temporary provider failure/retry. Desktop, tablet and phone layouts and printable preview were inspected. Native Save as PDF was attempted but was not operable through the in-app controls; actual saved-PDF pagination remains unverified.
+
+### Record-led frontend polish
+
+The sample now leads with **“The mileage records disagree.”** in one comparison panel: dated tabular readings, document names, original pages and explicit **View source page** actions. The entry page reuses that comparison. PDF.js uses a compact source/zoom toolbar, a wider desktop split view and full-width phone viewing. Buyer Report items lead with the actual seller question. Auth, case rows, forms, documents and maintenance states share the flatter visual system.
+
+See [docs/frontend-polish.md](docs/frontend-polish.md) for the observed issues, checks and screenshot index. The local entry is `http://127.0.0.1:3005/`; the direct sample remains `/demo?case=mileage`. Sign in on loopback previews opens the separate live workspace at port 3004 (start it with the existing authenticated-live startup command). A future hosted build can set the public URL `VITE_PRIVATE_WORKSPACE_URL` to its separate HTTPS workspace; do not put credentials in a Vite variable. The portfolio service remains read-only and has no live provider/database credentials.
+
+Printable preview and private-note exclusion were checked. Actual native PDF pagination remains unverified; it is not implied by the on-screen preview. The release archive was rebuilt locally; nothing was published.
