@@ -21,10 +21,18 @@ export function answerJsonSchema(evidence: Citation[], passages: Reference[]) {
   const schema = z.toJSONSchema(AnswerSchema) as any;
   const documents = schema.properties.citations;
   if (!evidence.length) documents.maxItems = 0;
-  else
+  else {
+    documents.minItems = 1;
     documents.items.properties.documentId.enum = [
       ...new Set(evidence.map((c) => c.documentId)),
     ];
+    documents.items.properties.page.enum = [
+      ...new Set(evidence.map((c) => c.page)),
+    ];
+    documents.items.properties.excerpt.enum = [
+      ...new Set(evidence.map((c) => c.excerpt)),
+    ];
+  }
   const references = schema.properties.references;
   if (!passages.length) references.maxItems = 0;
   else {

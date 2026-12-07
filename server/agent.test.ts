@@ -273,3 +273,22 @@ test("final JSON schema separates maintenance references from the document names
     ),
   );
 });
+
+test("final document citation schema requires captured full excerpts and original pages", async () => {
+  const { answerJsonSchema } = await import("./reference-citations");
+  const schema = answerJsonSchema(
+    [
+      {
+        documentId: "synthetic-doc",
+        page: 2,
+        excerpt: "SYNTHETIC exact full odometer 58000 km",
+      },
+    ],
+    [],
+  );
+  assert.equal(schema.properties.citations.minItems, 1);
+  assert.deepEqual(schema.properties.citations.items.properties.page.enum, [2]);
+  assert.deepEqual(schema.properties.citations.items.properties.excerpt.enum, [
+    "SYNTHETIC exact full odometer 58000 km",
+  ]);
+});
