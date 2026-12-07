@@ -1,11 +1,20 @@
 import "dotenv/config";
+import { publicDemo } from "./portfolio";
 import express from "express";
 import multer from "multer";
 import { randomUUID } from "node:crypto";
 import { readFile, unlink, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { read, mutate, demo } from "./store";
+import {
+  read,
+  mutate,
+  demo,
+  updateOwnedCase,
+  saveAnswer,
+  readAnswer,
+  listAnswers,
+} from "./store";
 import { FactSchema, findings } from "./domain";
 import { extract } from "./providers";
 import { normalizeFact, MAX_PDF_PAGES } from "./document-extraction";
@@ -15,11 +24,53 @@ import {
   embeddingModel,
   embeddingDimensions,
 } from "./config";
+import {
+  buildBuyerReport,
+  requireOwnedCase,
+  updateReportProgress,
+  captureMaintenance,
+  evidenceVersion,
+} from "./buyer-report";
+import { workspaceOwner } from "./workspace";
+import { installAuth, type SessionVerifier } from "./auth";
 import { resolveReference } from "./reference-citations";
 await mkdir("uploads", { recursive: true });
-export function createApp(options: { answerCase?: typeof answer } = {}) {
+export function createApp(
+  options: {
+    live?: boolean;
+    verifySession?: SessionVerifier;
+    extractDocument?: typeof extract;
+    answerCase?: typeof answer;
+    reportStore?: { read: typeof read; update: typeof updateOwnedCase };
+  } = {},
+) {
+  const reportStore = options.reportStore || { read, update: updateOwnedCase };
   const app = express();
   app.use(express.json({ limit: "100kb" }));
+  // Public demo has no mutable workspace, auth proxy, uploads or saved answers.
+  app.use("/api", (req, res, next) => {
+    if (
+      publicDemo &&
+      !["GET", "HEAD"].includes(req.method) &&
+      !(
+        req.method === "POST" &&
+        /^\/cases\/mileage\/(questions|maintenance-search)$/.test(req.path)
+      )
+    ) {
+      res
+        .status(403)
+        .json({
+          error: "This public sample is read-only. No changes are saved.",
+        });
+      return;
+    }
+    next();
+  });
+  installAuth(
+    app,
+    options.live === undefined ? demo : !options.live,
+    options.verifySession,
+  );
   const upload = multer({
     dest: "uploads",
     limits: { fileSize: 10 * 1024 * 1024, files: 1 },
@@ -33,7 +84,7 @@ export function createApp(options: { answerCase?: typeof answer } = {}) {
   async function processDoc(id: string) {
     try {
       const d = (await read()).documents.find((d) => d.id === id)!;
-      const facts = await extract(d.file);
+      const facts = await (options.extractDocument || extract)(d.file);
       await mutate((s) => {
         const x = s.documents.find((d) => d.id === id)!;
         x.facts = facts;
@@ -55,6 +106,7 @@ export function createApp(options: { answerCase?: typeof answer } = {}) {
   app.get("/api/status", (_req, res) =>
     res.json({
       executionMode: demo ? "demo" : "live",
+      publicDemo,
       blockers: configurationBlockers(),
       embeddingModel,
       embeddingDimensions,
@@ -67,6 +119,50 @@ export function createApp(options: { answerCase?: typeof answer } = {}) {
       maxPdfPages: MAX_PDF_PAGES,
     }),
   );
+  app.get("/api/cases/:id/report", async (req, res) => {
+    const state = await reportStore.read();
+    const c = requireOwnedCase(
+      state.cases,
+      req.params.id as string,
+      workspaceOwner(),
+    );
+    res.set("Cache-Control", "no-store").json(
+      buildBuyerReport(
+        c,
+        state.documents.filter((d) => d.caseId === c.id),
+      ),
+    );
+  });
+  app.patch("/api/cases/:id/report/items/:itemId", async (req, res) => {
+    await reportStore.update(req.params.id as string, (c, docs) => {
+      requireOwnedCase([c], req.params.id as string, workspaceOwner());
+      updateReportProgress(c, docs, req.params.itemId as string, req.body);
+    });
+    res.json({ ok: true });
+  });
+  app.get("/api/cases/:id/report/references/:passageId", async (req, res) => {
+    const state = await reportStore.read();
+    const c = requireOwnedCase(
+      state.cases,
+      req.params.id as string,
+      workspaceOwner(),
+    );
+    const report = buildBuyerReport(
+      c,
+      state.documents.filter((d) => d.caseId === c.id),
+    );
+    const ref = report.items
+      .flatMap((item) => item.references)
+      .find((r) => r.passageId === req.params.passageId);
+    if (!ref || req.query.version !== report.version) {
+      res.status(410).json({
+        error:
+          "Evidence changed or reference unavailable. Refresh the report and ask a maintenance question again.",
+      });
+      return;
+    }
+    res.set("Cache-Control", "no-store").json(ref);
+  });
   app.post("/api/cases/:id/maintenance-search", async (req, res) => {
     const c = (await read()).cases.find((c) => c.id === req.params.id);
     if (!c) {
@@ -81,19 +177,29 @@ export function createApp(options: { answerCase?: typeof answer } = {}) {
     const variant = z.string().trim().min(1).max(100).parse(req.body.variant);
     await mutate((s) => {
       const c = s.cases.find((c) => c.id === req.params.id);
-      if (!c) throw Error("Case not found");
+      if (!c) throw Object.assign(Error("Case not found"), { status: 404 });
       c.variant = variant;
     });
     res.json({ variant });
   });
   app.get(
     "/api/cases/:id/answers/:requestId/references/:passageId",
-    (req, res) => {
-      const reference = resolveReference(
-        req.params.id,
-        req.params.requestId,
-        req.params.passageId,
+    async (req, res) => {
+      const state = await read();
+      requireOwnedCase(state.cases, req.params.id as string, workspaceOwner());
+      const saved = await readAnswer(
+        req.params.id as string,
+        req.params.requestId as string,
       );
+      const reference =
+        saved?.references.find(
+          (r: any) => r.passageId === req.params.passageId,
+        ) ||
+        resolveReference(
+          req.params.id,
+          req.params.requestId,
+          req.params.passageId,
+        );
       if (!reference) {
         res.status(410).json({
           error:
@@ -104,14 +210,16 @@ export function createApp(options: { answerCase?: typeof answer } = {}) {
       res.json(reference);
     },
   );
-  app.get("/api/cases", async (_req, res) =>
+  app.get("/api/cases", async (_req, res) => {
+    const state = await read();
     res.json({
-      ...(await read()),
-      mode: demo
-        ? "Demo mode · fixtures and local persistence"
-        : "Live integrations",
-    }),
-  );
+      cases: state.cases,
+      documents: state.documents.map(
+        ({ file: _file, ...document }) => document,
+      ),
+      mode: demo ? "Demo mode · synthetic fixtures" : "Live integrations",
+    });
+  });
   app.post("/api/cases", async (req, res) => {
     const c = {
       ...z
@@ -124,6 +232,7 @@ export function createApp(options: { answerCase?: typeof answer } = {}) {
         })
         .parse(req.body),
       id: randomUUID(),
+      ownerId: workspaceOwner(),
     };
     await mutate((s) => s.cases.push(c));
     res.status(201).json(c);
@@ -140,12 +249,20 @@ export function createApp(options: { answerCase?: typeof answer } = {}) {
   });
   app.post(
     "/api/cases/:id/documents",
+    async (req, _res, next) => {
+      requireOwnedCase(
+        (await read()).cases,
+        req.params.id as string,
+        workspaceOwner(),
+      );
+      next();
+    },
     upload.single("file"),
     async (req, res) => {
       if (!req.file) throw Error("Choose a PDF of at most 10 MB");
       if (!(await read()).cases.some((c) => c.id === req.params.id)) {
         await unlink(req.file.path);
-        throw Error("Case not found");
+        throw Object.assign(Error("Case not found"), { status: 404 });
       }
       const bytes = await readFile(req.file.path);
       if (bytes.subarray(0, 5).toString() !== "%PDF-") {
@@ -183,7 +300,7 @@ export function createApp(options: { answerCase?: typeof answer } = {}) {
   app.post("/api/documents/:id/retry", async (req, res) => {
     await mutate((s) => {
       const d = s.documents.find((d) => d.id === req.params.id);
-      if (!d) throw Error("Document not found");
+      if (!d) throw Object.assign(Error("Document not found"), { status: 404 });
       d.status = "processing";
     });
     void processDoc(req.params.id as string);
@@ -194,7 +311,8 @@ export function createApp(options: { answerCase?: typeof answer } = {}) {
     await mutate((s) => {
       const d = s.documents.find((d) => d.id === req.params.id);
       const index = Number(req.params.index);
-      if (!d || !d.facts[index]) throw Error("Fact not found");
+      if (!d || !d.facts[index])
+        throw Object.assign(Error("Fact not found"), { status: 404 });
       const old = d.facts[index];
       d.facts[index] = normalizeFact({
         ...fact,
@@ -211,24 +329,62 @@ export function createApp(options: { answerCase?: typeof answer } = {}) {
     });
     res.json({ ok: true });
   });
+  app.get("/api/cases/:id/answers", async (req, res) =>
+    res.json(await listAnswers(req.params.id as string)),
+  );
+  app.get("/api/cases/:id/answers/:answerId", async (req, res) => {
+    const result = await readAnswer(
+      req.params.id as string,
+      req.params.answerId as string,
+    );
+    if (!result) {
+      res.status(404).json({ error: "Answer not found" });
+      return;
+    }
+    res.json(result);
+  });
   app.post("/api/cases/:id/questions", async (req, res) => {
     const c = (await read()).cases.find((c) => c.id === req.params.id);
-    if (!c) throw Error("Case not found");
-    res.json(
-      await (options.answerCase || answer)(
-        c,
-        z.string().min(1).max(2000).parse(req.body.question),
-      ),
+    if (!c) throw Object.assign(Error("Case not found"), { status: 404 });
+    const version = evidenceVersion(
+      c,
+      (await read()).documents.filter((d) => d.caseId === c.id),
     );
+    const result = await (options.answerCase || answer)(
+      c,
+      z.string().min(1).max(2000).parse(req.body.question),
+    );
+    if (
+      !publicDemo &&
+      result.state === "answered" &&
+      result.references.length
+    ) {
+      await updateOwnedCase(c.id, (current, docs) => {
+        if (evidenceVersion(current, docs) === version)
+          captureMaintenance(current, docs, result);
+      });
+    }
+    if (!publicDemo) await saveAnswer(c.id, result);
+    res.json(result);
   });
   app.use(express.static("dist"));
+  app.get(["/demo", "/demo/"], (_req, res) =>
+    res.sendFile(path.resolve("dist/index.html")),
+  );
   app.use(
     (
       err: any,
       _req: express.Request,
       res: express.Response,
       _next: express.NextFunction,
-    ) => res.status(400).json({ error: err.message || "Request failed" }),
+    ) =>
+      res
+        .status(
+          [401, 403, 404, 409, 413, 503].includes(err.status)
+            ? err.status
+            : 400,
+        )
+        .json({ error: err.message || "Request failed" }),
   );
 
   return app;
