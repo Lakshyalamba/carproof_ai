@@ -18,11 +18,17 @@
     "db:verify": "tsx scripts/verify-db.ts",
     "preview:503": "tsx scripts/preview-503.ts",
     "fixtures:scans": "tsx scripts/scan-fixtures.ts",
-    "evaluate:scans": "tsx scripts/evaluate-scans.ts"
+    "evaluate:scans": "tsx scripts/evaluate-scans.ts",
+    "claim:legacy": "tsx scripts/claim-legacy.ts",
+    "evaluate:auth": "tsx scripts/evaluate-auth.ts",
+    "build:portfolio": "npm run build && tsx scripts/prepare-portfolio.ts",
+    "preview:portfolio": "cd release/portfolio && PUBLIC_DEMO=true DEMO_MODE=true HOST=127.0.0.1 npm start",
+    "evaluate:portfolio": "tsx scripts/evaluate-portfolio.ts"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
     "@napi-rs/canvas": "^1.2.1",
+    "@neon/auth": "~0.8.2",
     "@vitejs/plugin-react": "latest",
     "dotenv": "latest",
     "express": "latest",
