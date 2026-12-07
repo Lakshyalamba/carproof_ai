@@ -35,6 +35,7 @@ export type Doc = {
 };
 export type Case = {
   ownerId?: string;
+  buyerReport?: import("./buyer-report").BuyerReportState;
   id: string;
   name: string;
   make: string;
