@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { authHttp } from "./auth-http";
 import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import type { Case } from "../server/domain";
@@ -46,7 +47,16 @@ const scenarios = [
 ];
 const blockers = demoRequested
   ? []
-  : [...configurationBlockers(), ...(demo ? ["DEMO_MODE=false"] : [])];
+  : [
+      ...configurationBlockers(),
+      ...[
+        "NEON_AUTH_BASE_URL",
+        "NEON_AUTH_COOKIE_SECRET",
+        "AUTH_EVAL_EMAIL",
+        "AUTH_EVAL_PASSWORD",
+      ].filter((k) => !process.env[k]),
+      ...(demo ? ["DEMO_MODE=false"] : []),
+    ];
 if (blockers.length) {
   console.log(
     JSON.stringify(
@@ -81,8 +91,18 @@ if (blockers.length) {
     const address = server.address();
     assert.ok(address && typeof address !== "string");
     const base = `http://127.0.0.1:${address.port}`;
+    const client = authHttp(base);
+    if (!demoRequested)
+      await client.signIn(
+        process.env.AUTH_EVAL_EMAIL!,
+        process.env.AUTH_EVAL_PASSWORD!,
+      );
+    const httpFetch: typeof fetch = demoRequested
+      ? fetch
+      : (input, options) =>
+          client.fetch(String(input).replace(base, ""), options);
     async function api(path: string, body?: unknown) {
-      const r = await fetch(
+      const r = await httpFetch(
         base + "/api" + path,
         body === undefined
           ? undefined

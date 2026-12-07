@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { authHttp } from "./auth-http";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -16,7 +17,16 @@ const mode = demoRequested ? "demo" : "live";
 const runTag = randomUUID().slice(0, 6);
 const blockers = demoRequested
   ? []
-  : [...configurationBlockers(), ...(demo ? ["DEMO_MODE=false"] : [])];
+  : [
+      ...configurationBlockers(),
+      ...[
+        "NEON_AUTH_BASE_URL",
+        "NEON_AUTH_COOKIE_SECRET",
+        "AUTH_EVAL_EMAIL",
+        "AUTH_EVAL_PASSWORD",
+      ].filter((k) => !process.env[k]),
+      ...(demo ? ["DEMO_MODE=false"] : []),
+    ];
 if (blockers.length) {
   console.log(
     JSON.stringify(
@@ -48,8 +58,18 @@ if (blockers.length) {
     const address = server.address();
     assert.ok(address && typeof address !== "string");
     const base = `http://127.0.0.1:${address.port}`;
+    const client = authHttp(base);
+    if (!demoRequested)
+      await client.signIn(
+        process.env.AUTH_EVAL_EMAIL!,
+        process.env.AUTH_EVAL_PASSWORD!,
+      );
+    const httpFetch: typeof fetch = demoRequested
+      ? fetch
+      : (input, options) =>
+          client.fetch(String(input).replace(base, ""), options);
     async function api(path: string, options?: RequestInit) {
-      const r = await fetch(base + "/api" + path, {
+      const r = await httpFetch(base + "/api" + path, {
         ...options,
         signal: AbortSignal.timeout(180000),
       });
@@ -98,7 +118,9 @@ if (blockers.length) {
     }
     async function citation(d: Doc, page: number) {
       assert.ok(d.facts.some((f) => f.page === page && f.excerpt));
-      const r = await fetch(`${base}/api/documents/${d.id}/file#page=${page}`);
+      const r = await httpFetch(
+        `${base}/api/documents/${d.id}/file#page=${page}`,
+      );
       assert.equal(r.status, 200);
       const bytes = Buffer.from(await r.arrayBuffer());
       assert.equal(bytes.subarray(0, 5).toString(), "%PDF-");
