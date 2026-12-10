@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: carproof-ai-demo
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    dockerfilePath: ./Dockerfile.portfolio
+    dockerContext: .
+    autoDeployTrigger: "off"
+    healthCheckPath: /api/session
+    envVars:
+      - key: PUBLIC_DEMO
+        value: "true"
+      - key: DEMO_MODE
+        value: "true"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: NODE_ENV
+        value: production

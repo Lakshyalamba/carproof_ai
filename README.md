@@ -381,3 +381,29 @@ The sample now leads with **“The mileage records disagree.”** in one compari
 See [docs/frontend-polish.md](docs/frontend-polish.md) for the observed issues, checks and screenshot index. The local entry is `http://127.0.0.1:3005/`; the direct sample remains `/demo?case=mileage`. Sign in on loopback previews opens the separate live workspace at port 3004 (start it with the existing authenticated-live startup command). A future hosted build can set the public URL `VITE_PRIVATE_WORKSPACE_URL` to its separate HTTPS workspace; do not put credentials in a Vite variable. The portfolio service remains read-only and has no live provider/database credentials.
 
 Printable preview and private-note exclusion were checked. Actual native PDF pagination remains unverified; it is not implied by the on-screen preview. The release archive was rebuilt locally; nothing was published.
+
+
+### Reproducible Render portfolio deployment
+
+`render.yaml` defines one **free Docker web service**, with manual redeploys and no database, disk or provider secrets. `Dockerfile.portfolio` builds the allowlisted synthetic artifact; its final image contains that artifact and runtime dependencies. `.dockerignore` excludes local environment files, uploads, private stores and Git metadata from the build context. The service runs as an unprivileged user and respects Render's assigned `PORT`.
+
+1. Sign in to Render and authorize access to `Lakshyalamba/carproof_ai` if requested. Choose **New → Blueprint**, select `main`, and review `render.yaml`. Confirm the service plan is **Free**; do not create a paid resource or add secrets.
+2. Deploy the Blueprint. Check `/api/session` returns `mode: "demo"` and `publicDemo: true`, then visit the assigned HTTPS origin plus `/demo?case=mileage`.
+3. Run the HTTP isolation checks from this project:
+
+```sh
+PORTFOLIO_BASE_URL=https://YOUR_ASSIGNED_HOST npm run evaluate:portfolio
+```
+
+4. Visually inspect both PDF pages, the seller question, fixture maintenance label, phone layout and direct-link refresh against HTTPS. HTTP checks alone do not establish visible PDF rendering.
+5. Redeploy after a reviewed push with **Manual Deploy → Deploy latest commit**. Keep automatic deploys disabled until desired. Use Render's previous-deploy rollback if a release fails.
+
+Optional local container verification (requires a running Docker daemon):
+
+```sh
+docker build -f Dockerfile.portfolio -t carproof-ai-demo .
+docker run --rm -p 3005:3001 carproof-ai-demo
+PORTFOLIO_BASE_URL=http://127.0.0.1:3005 npm run evaluate:portfolio
+```
+
+Render free services sleep after inactivity and can have a cold start; this is a portfolio preview, not an always-on private beta. See [free-service limits](https://render.com/docs/free). No public deployment URL is recorded yet: Render account sign-in is required. The local Docker CLI is installed but its daemon was unavailable during preparation; image build verification remains pending. Local artifact checks are reported separately from hosted HTTPS verification.

@@ -1,0 +1,16 @@
+# Allowlisted context: no .env, private stores, uploads or Git metadata.
+**
+!Dockerfile.portfolio
+!package.json
+!package-lock.json
+!tsconfig.json
+!vite.config.ts
+!client/
+!client/**
+!server/
+!server/**
+!scripts/
+!scripts/**
+!data/
+!data/reference.json
+!data/parts.json

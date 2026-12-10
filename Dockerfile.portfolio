@@ -1,0 +1,22 @@
+# Build only the synthetic portfolio artifact, never the private workspace store.
+FROM node:24-bookworm-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core fontconfig && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev
+COPY client ./client
+COPY server ./server
+COPY scripts ./scripts
+COPY data/reference.json data/parts.json ./data/
+COPY tsconfig.json vite.config.ts ./
+RUN DEMO_MODE=true npm run build:portfolio
+
+FROM node:24-bookworm-slim AS runtime
+ENV NODE_ENV=production PUBLIC_DEMO=true DEMO_MODE=true HOST=0.0.0.0
+WORKDIR /app
+COPY --from=build /build/release/portfolio/ ./
+# tsx is required by the packaged TypeScript server.
+RUN npm ci --include=dev && npm cache clean --force && mkdir -p uploads && chown node:node uploads
+USER node
+EXPOSE 3001
+CMD ["node", "--import", "tsx", "server/index.ts"]
