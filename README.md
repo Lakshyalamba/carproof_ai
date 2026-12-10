@@ -1,5 +1,7 @@
 # CarProof AI
 
+**Public read-only demo:** [Open the sample mileage investigation](https://carproof-ai-demo.onrender.com/demo?case=mileage). Hosted on Render Free; the first request after inactivity can take about a minute.
+
 An evidence-first investigation workspace for used-car buyers. React/TypeScript/Vite UI, Express backend, Google Gemini extraction and tool-calling Q&A, Neon PostgreSQL persistence and pgvector retrieval. Original document/page citations, deterministic mileage checks and the credential-free demo remain intact.
 
 ## Start the credential-free demo
@@ -407,3 +409,36 @@ PORTFOLIO_BASE_URL=http://127.0.0.1:3005 npm run evaluate:portfolio
 ```
 
 Render free services sleep after inactivity and can have a cold start; this is a portfolio preview, not an always-on private beta. See [free-service limits](https://render.com/docs/free). No public deployment URL is recorded yet: Render account sign-in is required. The local Docker CLI is installed but its daemon was unavailable during preparation; image build verification remains pending. Local artifact checks are reported separately from hosted HTTPS verification.
+
+
+### Verified public deployment — 2026-12-10
+
+Public sample: **https://carproof-ai-demo.onrender.com/demo?case=mileage**
+
+Deployed application commit: `998c0dc6c8d6a11eca3640a0861790cb77a62495`. Render service `carproof-ai-demo` (`srv-dcdehhk0916s7397mu7g`), Singapore, Free Docker web service. The public repository was connected directly without granting additional GitHub permissions. It uses `Dockerfile.portfolio`, health check `/api/session`, and manual deployments. The image supplies `PUBLIC_DEMO=true`, `DEMO_MODE=true`, `HOST=0.0.0.0`; Render supplies `PORT`. No provider, database or authentication credentials, private data, database resources or persistent disks were added. Render built the Docker image and reported the service live.
+
+HTTPS verification passed:
+
+- Fresh signed-out in-app browser opened the direct sample; report hash link survived refresh.
+- PDF.js visibly rendered **58000 km** on scanned invoice original page 2 and **42000 km** on listing original page 1.
+- Buyer Report showed the specific seller question, distinct missing-evidence follow-up, and printable-preview source filenames/pages.
+- Maintenance Q&A explicitly stated simulated fixture lookup; its clickable Petrol passage showed the synthetic warning and supporting excerpt.
+- Phone-width (390 px) report and Q&A controls worked without horizontal overflow.
+- `evaluate:portfolio` against HTTPS passed: credential-free public mode, direct links/assets, image-only page metadata, rejected writes, transient answers, unchanged report, original state for independent HTTP visitors, and inaccessible private IDs/nonpublic files.
+
+Actual native Save as PDF pagination was **not** verified. The on-screen printable report is a separate check. Free-instance cold starts remain a hosting limitation. Earlier blocked-attempt notes above are historical and superseded by this deployment.
+
+Redeploy locally reviewed changes:
+
+```sh
+npm run lint
+npm run typecheck
+npm test
+DEMO_MODE=true npm run evaluate
+npm run build:portfolio
+git push origin main
+# Render dashboard → carproof-ai-demo → Manual Deploy → Deploy latest commit
+PORTFOLIO_BASE_URL=https://carproof-ai-demo.onrender.com npm run evaluate:portfolio
+```
+
+Keep the existing Dockerfile path, Free plan, `/api/session` health check and manual deploy setting when recreating the service through **New → Web Service → Public Git Repository**. Use the public repository URL `https://github.com/Lakshyalamba/carproof_ai.git`, branch `main`; no account-wide repository permissions are needed. Alternatively use the checked-in Blueprint. After each deployment, visually inspect both original PDF pages as well as running HTTP checks.
