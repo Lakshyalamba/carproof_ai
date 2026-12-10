@@ -1,0 +1,26 @@
+FROM node:24-bookworm-slim AS build
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev
+COPY client ./client
+COPY server ./server
+COPY scripts ./scripts
+COPY migrations ./migrations
+COPY data/reference.json data/parts.json ./data/
+COPY tsconfig.json vite.config.ts ./
+RUN npm run build
+
+FROM node:24-bookworm-slim
+ENV NODE_ENV=production DEMO_MODE=false PUBLIC_DEMO=false HOST=0.0.0.0 PDF_STORAGE=s3 TRUST_PROXY_HOPS=1
+WORKDIR /app
+COPY --from=build /build/package*.json ./
+RUN npm ci --include=dev && npm cache clean --force && mkdir uploads && chown node:node uploads
+COPY --from=build /build/dist ./dist
+COPY --from=build /build/server ./server
+COPY --from=build /build/scripts ./scripts
+COPY --from=build /build/migrations ./migrations
+COPY --from=build /build/data ./data
+USER node
+EXPOSE 3001
+# Apply only versioned migrations to this isolated production database.
+CMD ["sh", "-c", "node --import tsx scripts/migrate.ts && exec node --import tsx server/index.ts"]

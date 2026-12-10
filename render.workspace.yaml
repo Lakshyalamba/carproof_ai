@@ -1,0 +1,43 @@
+# Separate from render.yaml and the credential-free portfolio service.
+services:
+  - type: web
+    name: carproof-ai-app
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    dockerfilePath: ./Dockerfile.workspace
+    dockerContext: .
+    autoDeployTrigger: "off"
+    healthCheckPath: /api/session
+    envVars:
+      - key: DEMO_MODE
+        value: "false"
+      - key: PUBLIC_DEMO
+        value: "false"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: PDF_STORAGE
+        value: s3
+      - key: AUTH_ALLOWED_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: NEON_AUTH_BASE_URL
+        sync: false
+      - key: NEON_AUTH_COOKIE_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: AWS_ENDPOINT_URL_S3
+        sync: false
+      - key: AWS_REGION
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: PDF_STORAGE_BUCKET
+        sync: false

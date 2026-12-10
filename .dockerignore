@@ -14,3 +14,6 @@
 !data/
 !data/reference.json
 !data/parts.json
+!Dockerfile.workspace
+!migrations/
+!migrations/**

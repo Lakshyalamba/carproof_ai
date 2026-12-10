@@ -26,6 +26,7 @@
     "evaluate:portfolio": "tsx scripts/evaluate-portfolio.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1188.0",
     "@google/genai": "^3.7.0",
     "@napi-rs/canvas": "^1.2.1",
     "@neon/auth": "~0.8.2",

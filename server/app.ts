@@ -5,6 +5,7 @@ import multer from "multer";
 import { randomUUID } from "node:crypto";
 import { readFile, unlink, mkdir } from "node:fs/promises";
 import path from "node:path";
+import { storePdf, readPdf, removeUncommittedPdf } from "./document-storage";
 import { z } from "zod";
 import {
   read,
@@ -46,6 +47,7 @@ export function createApp(
 ) {
   const reportStore = options.reportStore || { read, update: updateOwnedCase };
   const app = express();
+  if (process.env.TRUST_PROXY_HOPS === "1") app.set("trust proxy", 1);
   app.use(express.json({ limit: "100kb" }));
   // Public demo has no mutable workspace, auth proxy, uploads or saved answers.
   app.use("/api", (req, res, next) => {
@@ -57,11 +59,9 @@ export function createApp(
         /^\/cases\/mileage\/(questions|maintenance-search)$/.test(req.path)
       )
     ) {
-      res
-        .status(403)
-        .json({
-          error: "This public sample is read-only. No changes are saved.",
-        });
+      res.status(403).json({
+        error: "This public sample is read-only. No changes are saved.",
+      });
       return;
     }
     next();
@@ -269,9 +269,17 @@ export function createApp(
         await unlink(req.file.path);
         throw Error("File does not contain a PDF header");
       }
-      const kind = z
-        .enum(["listing", "service", "inspection"])
-        .parse(req.body.kind);
+      let kind: "listing" | "service" | "inspection";
+      let file: string;
+      try {
+        kind = z
+          .enum(["listing", "service", "inspection"])
+          .parse(req.body.kind);
+        file = await storePdf(bytes, req.file.path);
+      } catch (error) {
+        await unlink(req.file.path);
+        throw error;
+      }
       const d = {
         id: randomUUID(),
         caseId: req.params.id as string,
@@ -279,9 +287,16 @@ export function createApp(
         kind,
         status: "processing",
         facts: [],
-        file: req.file.path,
+        file,
       };
-      await mutate((s) => s.documents.push(d));
+      try {
+        await mutate((s) => s.documents.push(d));
+      } catch (error) {
+        await removeUncommittedPdf(file).catch(() => {});
+        await unlink(req.file.path).catch(() => {});
+        throw error;
+      }
+      if (file.startsWith("s3://")) await unlink(req.file.path).catch(() => {});
       void processDoc(d.id);
       res.status(202).json(d);
     },
@@ -295,7 +310,7 @@ export function createApp(
     res
       .type("pdf")
       .set("Content-Disposition", "inline")
-      .sendFile(path.resolve(d.file));
+      .send(await readPdf(d.file));
   });
   app.post("/api/documents/:id/retry", async (req, res) => {
     await mutate((s) => {

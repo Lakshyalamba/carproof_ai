@@ -442,3 +442,37 @@ PORTFOLIO_BASE_URL=https://carproof-ai-demo.onrender.com npm run evaluate:portfo
 ```
 
 Keep the existing Dockerfile path, Free plan, `/api/session` health check and manual deploy setting when recreating the service through **New → Web Service → Public Git Repository**. Use the public repository URL `https://github.com/Lakshyalamba/carproof_ai.git`, branch `main`; no account-wide repository permissions are needed. Alternatively use the checked-in Blueprint. After each deployment, visually inspect both original PDF pages as well as running HTTP checks.
+
+## Separate hosted private workspace
+
+The private application uses `Dockerfile.workspace` and `render.workspace.yaml`, **not** the portfolio image or `render.yaml`. The public demo remains at https://carproof-ai-demo.onrender.com/demo?case=mileage with no live credentials. The private service is prepared as `carproof-ai-app` on Render Free in Singapore; publishing is pending the server-environment import. Do not advertise its proposed hostname as verified until HTTPS checks pass.
+
+A clean production Neon project, `carproof-ai-production` (`billowing-smoke-79020488`), was provisioned in Singapore, branch `production` (`br-aged-bread-bidjaauw`), database `carproof`. It contains versioned application/pgvector tables and three re-embedded synthetic references. The development project and its existing cases, users and ownership were not copied or reassigned. New production users start with their own empty workspace. Only synthetic verification accounts/cases were created in the new project.
+
+PDF uploads use the **private** Neon Object Storage bucket `carproof-private-pdfs`. The backend writes immutable randomized keys under a hashed owner prefix, saves the object locator with the existing document record, and removes the temporary local upload after persistence. Extraction, retry and the authorized original-PDF route read the private object through the backend; no public bucket, permanent public URL or storage credential reaches the browser. Existing local/demo documents still use their original local files. A failed metadata commit attempts to remove the uncommitted object. Failed extraction remains retryable; after an interrupted background extraction, use Retry document. No paid Render disk is required.
+
+### Production secrets and startup
+
+Server settings are stored only in ignored `.env.production` (mode 0600) and must be imported into **the private Render service only**. Keep `.env` defaulting to demo mode. The Docker context excludes both files. Required settings are documented in `.env.example`: `DATABASE_URL`, `GEMINI_API_KEY`, generation/embedding model names, `NEON_AUTH_BASE_URL`, a fresh `NEON_AUTH_COOKIE_SECRET`, `AUTH_ALLOWED_ORIGINS` matching the exact HTTPS origin, `PDF_STORAGE=s3`, `PDF_STORAGE_BUCKET`, `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY`. Do not paste secrets in chat, Git, Vite variables, build arguments or host logs.
+
+```sh
+# Production database only; Node env-file takes precedence over the local demo .env.
+node --env-file=.env.production --import tsx scripts/migrate.ts
+node --env-file=.env.production --import tsx scripts/ingest.ts
+# Render builds Dockerfile.workspace and assigns PORT automatically.
+# Its CMD applies checksum-verified migrations then starts the Express service.
+# Local verification using the production services (synthetic data only):
+HOST=127.0.0.1 PORT=3018 node --env-file=.env.production --import tsx server/index.ts
+# In another terminal:
+AUTH_EVAL_BASE_URL=http://127.0.0.1:3018 node --env-file=.env.production --import tsx scripts/evaluate-auth.ts
+```
+
+Render setup: **New → Web Service → Public Git Repository**, `https://github.com/Lakshyalamba/carproof_ai.git`, `main`, Docker, `./Dockerfile.workspace`, Singapore, **Free**, health check `/api/session`, Auto-Deploy Off. Import `.env.production` with **Add from .env → Choose a file** before deploying. If the assigned origin differs from the prepared `AUTH_ALLOWED_ORIGINS`, update that value and the production Neon Auth trusted domain before authentication checks. The new production Auth integration allows only the prepared HTTPS domain and has localhost disabled. No OAuth UI was added; sign-in remains the existing email/password flow.
+
+The Free host sleeps after inactivity; it is suitable for this beta preview rather than an always-on service. Gemini calls consume the configured account's quota. The production Auth integration currently uses Neon's shared email sender with email/password sign-up; configure your own SMTP sender and verify delivery before a wider production launch, following [Neon's production checklist](https://neon.com/docs/auth/production-checklist). Do not enable or claim production email verification until its actual email/code flow has been tested.
+
+### Deployment verification status
+
+Local checks passed: lint, type checks, 47 tests (including private S3 round-trip and existing ownership integration tests), three demo evaluations, four demo RAG scenarios and the production/portfolio build. Real production Neon storage returned the synthetic PDF byte-for-byte. Against a local Express server connected to the new production services, the real two-account auth evaluation passed: synthetic PDF upload/live Gemini extraction, original object reads, saved private note, grounded live maintenance answer with citations, foreign/unauthenticated rejection, sign-out revocation and sign-in restoration. These are **local HTTP checks using real backend services**, not hosted HTTPS UI verification.
+
+After publishing, rerun `evaluate:auth` with `AUTH_EVAL_BASE_URL=https://ACTUAL_PRIVATE_HOST`, then visually verify sign-in, upload, original PDF.js page rendering, live citations and sign-out/back navigation. Restart/redeploy the private service and confirm the earlier PDF is still accessible to its owner. Rerun the public `evaluate:portfolio` and confirm it cannot access any private case IDs. Keep these results distinct from the unchanged public fixture demo. Production SMTP delivery, hosted UI and restart checks remain pending while the environment import is blocked.

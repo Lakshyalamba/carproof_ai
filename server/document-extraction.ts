@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { readPdf } from "./document-storage";
 import { createHash } from "node:crypto";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { PDFDocument } from "pdf-lib";
@@ -408,7 +409,7 @@ async function knownDemoFacts(hash: string) {
 }
 export async function extractPdf(file: string): Promise<Fact[]> {
   try {
-    return await extractPdfBytes(await readFile(file), {
+    return await extractPdfBytes(await readPdf(file), {
       mode: demo ? "demo" : "live",
       complete: generate,
       ocrUrl: process.env.OCR_URL,
