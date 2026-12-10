@@ -1,10 +1,30 @@
 # CarProof AI
 
+## Live deployments
+
 **Private app:** [Sign in or create your private workspace](https://carproof-ai-app.onrender.com/).
 
 **Public read-only demo:** [Open the sample mileage investigation](https://carproof-ai-demo.onrender.com/demo?case=mileage). Hosted on Render Free; the first request after inactivity can take about a minute.
 
 An evidence-first investigation workspace for used-car buyers. React/TypeScript/Vite UI, Express backend, Google Gemini extraction and tool-calling Q&A, Neon PostgreSQL persistence and pgvector retrieval. Original document/page citations, deterministic mileage checks and the credential-free demo remain intact.
+
+## Current verification — 2026-12-11
+
+These checks ran against the **deployed HTTPS services**, using synthetic documents and real managed test sessions:
+
+| Workflow | Result |
+| --- | --- |
+| Sign-in, private case creation, uploads, saved answers/notes, sign-out and restoration | PASS |
+| Second-account and anonymous access to known foreign cases, PDFs, notes, answers and writes | PASS — rejected |
+| Live RAG: Petrol, Diesel, variant clarification and no matching reference | PASS — all four in one run; retrieval scope, grounding and citation resolution checked separately |
+| Live scanned PDFs: readable scan, mixed pages, unreadable mileage and mileage decrease | PASS — all four; Gemini text/vision and original-page citations checked |
+| Public demo: credential-free, immutable sample, transient fixture answers and private IDs inaccessible | PASS |
+| Browser: original 58,000 km scan on page 2 and 42,000 km listing on page 1 | PASS — visibly rendered in PDF.js |
+| Browser: saved Buyer Report note/checklist, maintenance passage, mobile report, print-note exclusion and sign-out | PASS |
+| Custom SMTP delivery and email-verification delivery | **NOT VERIFIED** — production still uses Neon's shared sender; email verification is not required yet |
+| Actual native Save as PDF pagination and optional external OCR_URL service | **NOT VERIFIED** |
+
+The app is a working hosted beta. Email readiness remains a launch blocker; passing upload/RAG checks does not verify email delivery. The private service runs application commit `e03283a`; repository-only evaluation/docs updates do not change the deployed application until a manual deploy. Free Render instances can cold-start after inactivity. Maintenance references are synthetic evaluation material, even when Gemini and PostgreSQL retrieval run live; they are not OEM advice.
 
 ## Start the credential-free demo
 
@@ -18,7 +38,7 @@ npm run seed
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. Demo mode always uses local `data/store.json`, deterministic PDF extraction, synthetic references and a simulated agent, even if `DATABASE_URL` is configured. It does not exercise Gemini, PostgreSQL retrieval or OCR. The seed command replaces only the three named demo cases; other records are preserved.
+Open http://127.0.0.1:5173. Demo mode always uses isolated local `data/demo-store.json`, deterministic PDF extraction, synthetic references and a simulated agent, even if `DATABASE_URL` is configured. It does not exercise Gemini, PostgreSQL retrieval or OCR. The seed command replaces only the three named demo cases; other records are preserved.
 
 **The mileage mismatch** has a 58,000 km invoice dated 2025-06-14 and a 42,000 km listing dated 2026-11-20. Open both source buttons in the finding to view the original PDF page and excerpt. Create a case and upload `uploads/consistent-service.pdf` as a service invoice to exercise normal upload/processing. Accepted PDFs are at most 10 MB and checked by extension, MIME and header. Demo extraction recognizes ISO dates, `Registration:`, readings in km, `Work:` and `Notes:`. Scanned and mixed PDF pages use the configured Gemini model by default; no additional OCR provider is required.
 
@@ -83,7 +103,7 @@ These intentionally different intervals are **not OEM maintenance advice**. Thei
 
 There is also `cp-swift-petrol-2`, additional synthetic inspection context near 60,000 km.
 
-`evaluate:rag` starts the actual Express app on a temporary loopback port and uses the normal HTTP case/question routes. It checks retrieval scope independently from answer grounding, with actual mode, tool calls, query-embedding/PostgreSQL-query flags, retrieved source IDs, citation checks and link resolution in JSON output. It reuses only empty synthetic evaluation cases; uploaded buyer documents are excluded. Missing configuration yields **BLOCKED**, never demo success. Exit codes: 0 pass, 1 fail, 2 blocked.
+`evaluate:rag` starts the actual Express app on a temporary loopback port by default. Set `APPLICATION_EVAL_BASE_URL` to target a deployed HTTPS origin instead, using the same HTTP case/question routes. Remote mode rejects demo targets and non-HTTPS URLs. It does not seed or migrate the remote database. It checks retrieval scope independently from answer grounding, with actual mode, tool calls, query-embedding/PostgreSQL-query flags, retrieved source IDs, citation checks and link resolution in JSON output. It reuses only empty synthetic evaluation cases; uploaded buyer documents are excluded. Missing configuration yields **BLOCKED**, never demo success. Exit codes: 0 pass, 1 fail, 2 blocked.
 
 ```sh
 # Explicit credential-free fixture evaluation, never a live result:
@@ -318,7 +338,7 @@ Open `http://127.0.0.1:3005/demo?case=mileage`. A direct link to the report is `
 
 `build:portfolio` creates **`release/portfolio/`** using an explicit file allowlist: production `dist/`, runtime server TypeScript, package files, two synthetic source PDFs, a generated synthetic store, and the existing synthetic reference/parts catalogs. It excludes `.env*`, real uploads, local stores, credentials, test accounts and work logs. The scan on original page 2 has no text layer; its displayed facts are precomputed synthetic fixtures, not a new live extraction claim. Existing user data is untouched. Do not deploy the repository root or copy the developer uploads directory. Runtime TypeScript uses `tsx`, so install dev dependencies as shown below.
 
-### Eventual deployment (not published by this task)
+### Portfolio artifact deployment
 
 Deploy the **contents of `release/portfolio/`** as one Node web service, not a static-only site. Run:
 
@@ -345,30 +365,9 @@ Portfolio verification (2026-12-07): lint, type checks, 46 tests, three demo eva
 The separate live `evaluate:auth` regression also passed with two real Managed Auth sessions: synthetic PDF upload/extraction, original citation reads, saved grounded Gemini maintenance Q&A, private notes, cross-account and unauthenticated rejection, sign-out revocation and sign-in restoration. Public-demo verification remains credential-free; live-session results are not used to claim live extraction inside the public fixture demo. The prepared `release/carproof-portfolio.tar.gz` contains the clean allowlisted artifact without runtime dependencies.
 
 
-### Deployment attempt — blocked pending host connection
+### Historical deployment preparation
 
-No public URL or deployed version exists from this attempt. The prepared archive was inspected before uploading: it contains 32 allowlisted files (including the manifest), exactly one synthetic mileage case, two synthetic PDFs, frontend assets and the bundled PDF.js worker, runtime server code and package files. Environment files, configured secret values, private stores, real uploads, saved answers and private notes were absent. macOS AppleDouble metadata was removed; future `npm run build:portfolio` runs now create the archive directly from the manifest allowlist with metadata copying disabled.
-
-Historical deployment-attempt archive SHA-256: `f75fc3d532cd1b02dc5c2fb60ab13a4319b94bc5b5d6d126233d89329fd4abf7` (superseded by the frontend redesign release).
-
-The available Sites host accepts static output or a Cloudflare Worker, not the prepared Express Node service. No authenticated Node-host CLI/configuration was found. Render and Railway integrations were discovered but were not connected; Render was suggested as the next connection. Install/connect **Render** through the app and complete its account sign-in/consent. Do not paste provider keys into chat. No archive has been uploaded, no service has been created and no billing has been accepted. Once connected, choose a free Node service if the account offers one; stop for user input if billing is required.
-
-Redeployment preparation remains:
-
-```sh
-npm run build:portfolio
-# Upload only release/carproof-portfolio.tar.gz to the connected Node host.
-# At the extracted artifact root:
-npm ci --include=dev
-# Set PUBLIC_DEMO=true, DEMO_MODE=true, HOST=0.0.0.0 in host settings.
-# Leave the host-assigned PORT intact; npm start reads it automatically.
-npm start
-# From the local project, after obtaining the actual HTTPS origin:
-PORTFOLIO_BASE_URL=https://YOUR_DEPLOYED_ORIGIN npm run evaluate:portfolio
-```
-
-Do not deploy the repository root, add Gemini/Neon/Auth secrets, or attach the private workspace database. Public HTTPS direct-link refresh, visible PDF page rendering, seller question, synthetic maintenance labeling, mobile usability and read-only isolation remain **not run** because publishing is blocked. Actual Save as PDF pagination is also unverified; local printable-preview results above are not public HTTPS results.
-
+The initial deployment attempt was blocked by host authentication. That blocker was resolved: both HTTPS services are now published, and the current verification table above supersedes the older local-only results. The release archive is built from an explicit allowlist and excludes environment files, private stores, real uploads, saved answers and private notes. Use the Dockerfiles and service-specific commands below for redeployment.
 
 ## Frontend redesign
 
@@ -410,7 +409,7 @@ docker run --rm -p 3005:3001 carproof-ai-demo
 PORTFOLIO_BASE_URL=http://127.0.0.1:3005 npm run evaluate:portfolio
 ```
 
-Render free services sleep after inactivity and can have a cold start; this is a portfolio preview, not an always-on private beta. See [free-service limits](https://render.com/docs/free). No public deployment URL is recorded yet: Render account sign-in is required. The local Docker CLI is installed but its daemon was unavailable during preparation; image build verification remains pending. Local artifact checks are reported separately from hosted HTTPS verification.
+Render free services sleep after inactivity and can have a cold start; this is a portfolio preview, not an always-on private beta. See [free-service limits](https://render.com/docs/free). The verified public URL is https://carproof-ai-demo.onrender.com/demo?case=mileage. Render built and ran the Docker image; local artifact checks and hosted HTTPS checks are recorded separately.
 
 
 ### Verified public deployment — 2026-12-10
@@ -505,4 +504,33 @@ PORTFOLIO_BASE_URL=https://carproof-ai-demo.onrender.com npm run evaluate:portfo
 
 Redeploy private changes with a reviewed push to `main`, then **Render → carproof-ai-app → Manual Deploy → Deploy latest commit**. The existing command runs migrations before starting. Keep the demo service on its own portfolio Dockerfile and environment. Rerun the hosted integration checks and visibly inspect original PDF pages after a release. Do not run the local-data import command against production as part of deployment.
 
-The four-scenario live RAG suite passed against the production services through a local Express endpoint during preparation; the hosted checks above separately verified the live Petrol answer and citations over HTTPS. The mixed scan was verified live in the hosted UI; the external OCR_URL adapter and the full four-case scan suite were not reverified over hosted HTTPS. Custom SMTP/delivery and email verification remain setup work before a wider production launch. Free-host cold starts and provider quotas remain operational limits; no always-on uptime claim is implied.
+A subsequent complete HTTPS recheck passed all four live RAG scenarios and all four live scan scenarios directly against the hosted app. These supersede the earlier local-endpoint-only evaluation. The optional external OCR_URL adapter remains unverified. Custom SMTP/delivery and email verification remain setup work before a wider production launch. Free-host cold starts and provider quotas remain operational limits; no always-on uptime claim is implied.
+
+
+### Repeat the complete HTTPS checks
+
+The RAG and scan evaluators now accept `APPLICATION_EVAL_BASE_URL`. Without it, they continue to start a temporary local Express server. The remote target must be an HTTPS origin, return live execution mode, and contain no URL credentials, path, query or fragment. Use synthetic verification accounts/documents only.
+
+```sh
+# Establish/recheck the two managed test accounts. Credentials stay in ignored
+# .env.auth-test.json; provider credentials stay in ignored .env.production.
+AUTH_EVAL_BASE_URL=https://carproof-ai-app.onrender.com node --env-file=.env.production --import tsx scripts/evaluate-auth.ts
+
+# Run the four RAG and four scan cases against the actual deployment.
+# This reads the synthetic account locally without echoing its password.
+APPLICATION_EVAL_BASE_URL=https://carproof-ai-app.onrender.com node --env-file=.env.production --import tsx --input-type=module - <<'JS'
+import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+const { a } = JSON.parse(await readFile('.env.auth-test.json', 'utf8'));
+const env = { ...process.env, AUTH_EVAL_EMAIL: a.email, AUTH_EVAL_PASSWORD: a.password };
+for (const script of ['evaluate-rag', 'evaluate-scans']) {
+  const result = spawnSync(process.execPath, ['--import', 'tsx', `scripts/${script}.ts`], { env, stdio: 'inherit' });
+  if (result.status !== 0) process.exit(result.status || 1);
+}
+JS
+
+# Public demo isolation remains a separate check.
+PORTFOLIO_BASE_URL=https://carproof-ai-demo.onrender.com npm run evaluate:portfolio
+```
+
+All commands above passed on 2026-12-11. The scan suite confirmed zero text-layer characters on image-only pages; unreadable mileage remained unknown/review, and both mileage-discrepancy citations resolved to byte-identical originals. Browser checks separately confirmed visible PDF contents, saved report progress, live maintenance passage resolution, mobile layout without horizontal overflow, source labels/private-note exclusion in printable preview, and sign-out/back privacy. No native printed PDF was created in this recheck. No changes were made to production auth email settings or the deployed service during this verification.

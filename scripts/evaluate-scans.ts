@@ -52,12 +52,38 @@ if (blockers.length) {
   try {
     const { createScanFixtures } = await import("./scan-fixtures");
     const fixtures = await createScanFixtures();
-    const { app } = await import("../server/app");
-    server = app.listen(0, "127.0.0.1");
-    await new Promise<void>((r) => server!.once("listening", r));
-    const address = server.address();
-    assert.ok(address && typeof address !== "string");
-    const base = `http://127.0.0.1:${address.port}`;
+    let base = process.env.APPLICATION_EVAL_BASE_URL;
+    if (base) {
+      assert.ok(!demoRequested, "Remote evaluation requires live mode");
+      const target = new URL(base);
+      assert.equal(
+        target.username + target.password + target.search + target.hash,
+        "",
+      );
+      assert.ok(target.pathname === "/", "Use an origin without a path");
+      assert.ok(
+        target.protocol === "https:",
+        "Remote evaluation requires HTTPS",
+      );
+      base = target.origin;
+      const status = await (
+        await fetch(base + "/api/status", {
+          signal: AbortSignal.timeout(120000),
+        })
+      ).json();
+      assert.equal(
+        status.executionMode,
+        "live",
+        "Remote target must use live providers",
+      );
+    } else {
+      const { app } = await import("../server/app");
+      server = app.listen(0, "127.0.0.1");
+      await new Promise<void>((resolve) => server!.once("listening", resolve));
+      const address = server.address();
+      assert.ok(address && typeof address !== "string");
+      base = `http://127.0.0.1:${address.port}`;
+    }
     const client = authHttp(base);
     if (!demoRequested)
       await client.signIn(
