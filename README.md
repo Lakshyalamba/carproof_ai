@@ -1,5 +1,7 @@
 # CarProof AI
 
+**Private app:** [Sign in or create your private workspace](https://carproof-ai-app.onrender.com/).
+
 **Public read-only demo:** [Open the sample mileage investigation](https://carproof-ai-demo.onrender.com/demo?case=mileage). Hosted on Render Free; the first request after inactivity can take about a minute.
 
 An evidence-first investigation workspace for used-car buyers. React/TypeScript/Vite UI, Express backend, Google Gemini extraction and tool-calling Q&A, Neon PostgreSQL persistence and pgvector retrieval. Original document/page citations, deterministic mileage checks and the credential-free demo remain intact.
@@ -445,7 +447,7 @@ Keep the existing Dockerfile path, Free plan, `/api/session` health check and ma
 
 ## Separate hosted private workspace
 
-The private application uses `Dockerfile.workspace` and `render.workspace.yaml`, **not** the portfolio image or `render.yaml`. The public demo remains at https://carproof-ai-demo.onrender.com/demo?case=mileage with no live credentials. The private service is prepared as `carproof-ai-app` on Render Free in Singapore; publishing is pending the server-environment import. Do not advertise its proposed hostname as verified until HTTPS checks pass.
+The private application uses `Dockerfile.workspace` and `render.workspace.yaml`, **not** the portfolio image or `render.yaml`. The public demo remains at https://carproof-ai-demo.onrender.com/demo?case=mileage with no live credentials. The private service is deployed as `carproof-ai-app` on Render Free in Singapore at **https://carproof-ai-app.onrender.com/**. Its authenticated routes, PDF uploads and live Gemini answers were verified over HTTPS on 2026-12-11. The public demo remains a separate service without private credentials or data.
 
 A clean production Neon project, `carproof-ai-production` (`billowing-smoke-79020488`), was provisioned in Singapore, branch `production` (`br-aged-bread-bidjaauw`), database `carproof`. It contains versioned application/pgvector tables and three re-embedded synthetic references. The development project and its existing cases, users and ownership were not copied or reassigned. New production users start with their own empty workspace. Only synthetic verification accounts/cases were created in the new project.
 
@@ -475,4 +477,32 @@ The Free host sleeps after inactivity; it is suitable for this beta preview rath
 
 Local checks passed: lint, type checks, 47 tests (including private S3 round-trip and existing ownership integration tests), three demo evaluations, four demo RAG scenarios and the production/portfolio build. Real production Neon storage returned the synthetic PDF byte-for-byte. Against a local Express server connected to the new production services, the real two-account auth evaluation passed: synthetic PDF upload/live Gemini extraction, original object reads, saved private note, grounded live maintenance answer with citations, foreign/unauthenticated rejection, sign-out revocation and sign-in restoration. These are **local HTTP checks using real backend services**, not hosted HTTPS UI verification. The four live RAG scenarios also passed in one run against the production backend (Petrol, Diesel, missing variant and no matching reference), with retrieval scope, answer grounding and citation resolution checked separately. All four demo scan scenarios and the existing public HTTPS portfolio evaluation passed again. Native scanned-PDF extraction on the new deployment remains a separate verification path; the live upload above was a synthetic text PDF.
 
-After publishing, rerun `evaluate:auth` with `AUTH_EVAL_BASE_URL=https://ACTUAL_PRIVATE_HOST`, then visually verify sign-in, upload, original PDF.js page rendering, live citations and sign-out/back navigation. Restart/redeploy the private service and confirm the earlier PDF is still accessible to its owner. Rerun the public `evaluate:portfolio` and confirm it cannot access any private case IDs. Keep these results distinct from the unchanged public fixture demo. Production SMTP delivery, hosted UI and restart checks remain pending while the environment import is blocked.
+After publishing, rerun `evaluate:auth` with `AUTH_EVAL_BASE_URL=https://ACTUAL_PRIVATE_HOST`, then visually verify sign-in, upload, original PDF.js page rendering, live citations and sign-out/back navigation. Restart/redeploy the private service and confirm the earlier PDF is still accessible to its owner. Rerun the public `evaluate:portfolio` and confirm it cannot access any private case IDs. Keep these results distinct from the unchanged public fixture demo. The verified hosted results below supersede the earlier environment-import blocker. Production SMTP delivery remains unverified.
+
+
+### Private HTTPS release verified — 2026-12-11
+
+Private app: **https://carproof-ai-app.onrender.com/**. Public synthetic demo: **https://carproof-ai-demo.onrender.com/demo?case=mileage**. Create a new production account through the private app; local development accounts/cases were not migrated.
+
+Application commit `e03283a6742f092901e6041cc08ce3a450d92ad4` was deployed to Render service `srv-dcdeutbncjis73fskrj0` using `Dockerfile.workspace`. The Docker build and checksum-verified migrations succeeded. The service uses the imported server-only environment, the clean production Neon project, private object bucket and live Gemini. No paid plan or disk was selected. Automatic deployments are disabled.
+
+Completed against the actual HTTPS app:
+
+- Real two-account integration evaluation: sign-in, owner-derived case creation, synthetic PDF upload/live extraction, original PDF read, saved note and grounded live maintenance answer/citations; known foreign IDs and anonymous requests rejected, including writes/retries/uploads; sign-out replay denied and sign-in restored private state.
+- Fresh in-app browser: created an additional synthetic account and case, uploaded a text listing and mixed text/scanned invoice through the normal UI. Live extraction retained the 38,000 km text page 1 and 58,000 km scanned page 2, plus 42,000 km listing page 1. PDF.js visibly rendered the original 58,000 km scan and 42,000 km listing.
+- A live Gemini maintenance answer cited the applicable Petrol passage; the source panel resolved its exact excerpt and synthetic/non-OEM warning. Buyer Report reused the saved live answer.
+- Addressed state and a synthetic private note survived browser refresh. Printable preview showed the seller question and original source names/pages while excluding the note. At 390 px, the report fit without horizontal overflow. Actual native Save as PDF pagination was not verified.
+- Render **Restart service** succeeded. Existing uploaded PDF and private note remained accessible to the owner over HTTPS afterward; the browser session/checklist/note also restored. PDF originals are durable objects, independent of the host's ephemeral filesystem.
+- Sign-out cleared the case and returned to sign-in. Browser Back did not restore the private dashboard.
+- The public HTTPS portfolio evaluation passed again, and actual IDs from the private evaluation returned 404 on the public demo (401 on signed-out private routes). No live credentials were added to the public service.
+
+Repeat the hosted integration checks from this project:
+
+```sh
+AUTH_EVAL_BASE_URL=https://carproof-ai-app.onrender.com node --env-file=.env.production --import tsx scripts/evaluate-auth.ts
+PORTFOLIO_BASE_URL=https://carproof-ai-demo.onrender.com npm run evaluate:portfolio
+```
+
+Redeploy private changes with a reviewed push to `main`, then **Render → carproof-ai-app → Manual Deploy → Deploy latest commit**. The existing command runs migrations before starting. Keep the demo service on its own portfolio Dockerfile and environment. Rerun the hosted integration checks and visibly inspect original PDF pages after a release. Do not run the local-data import command against production as part of deployment.
+
+The four-scenario live RAG suite passed against the production services through a local Express endpoint during preparation; the hosted checks above separately verified the live Petrol answer and citations over HTTPS. The mixed scan was verified live in the hosted UI; the external OCR_URL adapter and the full four-case scan suite were not reverified over hosted HTTPS. Custom SMTP/delivery and email verification remain setup work before a wider production launch. Free-host cold starts and provider quotas remain operational limits; no always-on uptime claim is implied.
