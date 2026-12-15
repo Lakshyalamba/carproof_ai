@@ -48,6 +48,7 @@ if (blockers.length) {
   process.exitCode = 2;
 } else {
   let server: Server | undefined;
+  let stopWorkers = async () => {};
   const results: any[] = [];
   try {
     const { createScanFixtures } = await import("./scan-fixtures");
@@ -83,6 +84,8 @@ if (blockers.length) {
       const address = server.address();
       assert.ok(address && typeof address !== "string");
       base = `http://127.0.0.1:${address.port}`;
+      if (!demoRequested)
+        stopWorkers = (await import("../server/worker")).startWorkers();
     }
     const client = authHttp(base);
     if (!demoRequested)
@@ -292,6 +295,7 @@ if (blockers.length) {
       if (server) server.close(() => r());
       else r();
     });
+    await stopWorkers();
     await closeDatabase();
   }
 }

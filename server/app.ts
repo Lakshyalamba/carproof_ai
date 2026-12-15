@@ -5,7 +5,7 @@ import multer from "multer";
 import { randomUUID } from "node:crypto";
 import { readFile, unlink, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { storePdf, readPdf, removeUncommittedPdf } from "./document-storage";
+import { storePdf, readPdf } from "./document-storage";
 import { z } from "zod";
 import {
   read,
@@ -15,6 +15,10 @@ import {
   saveAnswer,
   readAnswer,
   listAnswers,
+  createCase,
+  readDocument,
+  updateDocument,
+  caseTransaction,
 } from "./store";
 import { FactSchema, findings } from "./domain";
 import { extract } from "./providers";
@@ -33,20 +37,26 @@ import {
   evidenceVersion,
 } from "./buyer-report";
 import { workspaceOwner } from "./workspace";
-import { installAuth, type SessionVerifier } from "./auth";
-import { useQuota, UsageError, type ExtractionLease } from "./usage";
+import { installAuth, type SessionVerifier, type AuthProxy } from "./auth";
+import { notifyWorkers } from "./worker";
+import { addDocument, enqueueExtraction } from "./jobs";
+import { pool } from "./database";
 import { GenerationFailure } from "./generation-retry";
+import { useQuota, UsageError, type ExtractionLease } from "./usage";
 import { resolveReference } from "./reference-citations";
 await mkdir("uploads", { recursive: true });
 export function createApp(
   options: {
     live?: boolean;
     verifySession?: SessionVerifier;
+    authProxy?: AuthProxy;
+    reserveUsage?: typeof useQuota;
     extractDocument?: typeof extract;
     answerCase?: typeof answer;
     reportStore?: { read: typeof read; update: typeof updateOwnedCase };
   } = {},
 ) {
+  const quota = options.reserveUsage || useQuota;
   const reportStore = options.reportStore || { read, update: updateOwnedCase };
   const app = express();
   if (process.env.TRUST_PROXY_HOPS === "1") app.set("trust proxy", 1);
@@ -72,6 +82,7 @@ export function createApp(
     app,
     options.live === undefined ? demo : !options.live,
     options.verifySession,
+    options.authProxy,
   );
   const upload = multer({
     dest: "uploads",
@@ -83,9 +94,12 @@ export function createApp(
           file.originalname.toLowerCase().endsWith(".pdf"),
       ),
   });
-  async function processDoc(id: string, lease: ExtractionLease) {
+  const demoJobs = new Set<string>();
+  async function processDemoDoc(id: string, lease: ExtractionLease) {
+    demoJobs.add(id);
     try {
-      const d = (await read()).documents.find((d) => d.id === id)!;
+      const d = await readDocument(id);
+      if (!d) return;
       if (!(await lease.active())) return;
       if (performance.now() >= lease.deadlineAt)
         throw new GenerationFailure(504, 0, 0, true, true);
@@ -93,8 +107,7 @@ export function createApp(
         deadlineAt: lease.deadlineAt,
       });
       if (!(await lease.active())) return;
-      await mutate((s) => {
-        const x = s.documents.find((d) => d.id === id)!;
+      await updateDocument(id, (x) => {
         x.facts = facts;
         x.status = facts.some((f) => f.reviewReasons?.length)
           ? "review"
@@ -103,14 +116,17 @@ export function createApp(
       });
     } catch (e) {
       if (!(await lease.active().catch(() => false))) return;
-      await mutate((s) => {
-        const d = s.documents.find((d) => d.id === id)!;
+      await updateDocument(id, (d) => {
         d.status = "failed";
-        d.error = (e as { status?: number }).status
-          ? `Document provider unavailable (HTTP ${(e as { status: number }).status}). Retry this document.`
-          : "Document extraction failed validation. Check the source PDF and retry.";
+        d.error =
+          e instanceof GenerationFailure && e.deadlineExceeded
+            ? "Document processing time limit reached. Retry extraction or upload a shorter PDF."
+            : (e as { status?: number }).status
+              ? `Document provider unavailable (HTTP ${(e as { status: number }).status}). Retry this document.`
+              : "Document extraction failed validation. Check the source PDF and retry.";
       });
     } finally {
+      demoJobs.delete(id);
       await lease.release().catch(() => {});
     }
   }
@@ -131,7 +147,7 @@ export function createApp(
     }),
   );
   app.get("/api/cases/:id/report", async (req, res) => {
-    const state = await reportStore.read();
+    const state = await reportStore.read(req.params.id as string);
     const c = requireOwnedCase(
       state.cases,
       req.params.id as string,
@@ -152,7 +168,7 @@ export function createApp(
     res.json({ ok: true });
   });
   app.get("/api/cases/:id/report/references/:passageId", async (req, res) => {
-    const state = await reportStore.read();
+    const state = await reportStore.read(req.params.id as string);
     const c = requireOwnedCase(
       state.cases,
       req.params.id as string,
@@ -175,20 +191,20 @@ export function createApp(
     res.set("Cache-Control", "no-store").json(ref);
   });
   app.post("/api/cases/:id/maintenance-search", async (req, res) => {
-    const c = (await read()).cases.find((c) => c.id === req.params.id);
+    const c = (await read(req.params.id as string)).cases.find(
+      (c) => c.id === req.params.id,
+    );
     if (!c) {
       res.sendStatus(404);
       return;
     }
     const question = z.string().min(1).max(2000).parse(req.body.question);
-    await useQuota(["questions"]);
+    await quota(["questions"]);
     res.json(await search(c, question));
   });
   app.patch("/api/cases/:id/variant", async (req, res) => {
     const variant = z.string().trim().min(1).max(100).parse(req.body.variant);
-    await mutate((s) => {
-      const c = s.cases.find((c) => c.id === req.params.id);
-      if (!c) throw Object.assign(Error("Case not found"), { status: 404 });
+    await updateOwnedCase(req.params.id as string, (c) => {
       c.variant = variant;
     });
     res.json({ variant });
@@ -196,7 +212,7 @@ export function createApp(
   app.get(
     "/api/cases/:id/answers/:requestId/references/:passageId",
     async (req, res) => {
-      const state = await read();
+      const state = await read(req.params.id as string);
       requireOwnedCase(state.cases, req.params.id as string, workspaceOwner());
       const saved = await readAnswer(
         req.params.id as string,
@@ -206,11 +222,13 @@ export function createApp(
         saved?.references.find(
           (r: any) => r.passageId === req.params.passageId,
         ) ||
-        resolveReference(
-          req.params.id,
-          req.params.requestId,
-          req.params.passageId,
-        );
+        (demo
+          ? resolveReference(
+              req.params.id,
+              req.params.requestId,
+              req.params.passageId,
+            )
+          : null);
       if (!reference) {
         res.status(410).json({
           error:
@@ -221,8 +239,8 @@ export function createApp(
       res.json(reference);
     },
   );
-  app.get("/api/cases", async (_req, res) => {
-    const state = await read();
+  app.get("/api/cases", async (req, res) => {
+    const state = await read(undefined, req.query.summary === "1");
     res.json({
       cases: state.cases,
       documents: state.documents.map(
@@ -245,29 +263,34 @@ export function createApp(
       id: randomUUID(),
       ownerId: workspaceOwner(),
     };
-    await mutate((s) => s.cases.push(c));
+    await createCase(c);
     res.status(201).json(c);
   });
   app.get("/api/cases/:id", async (req, res) => {
-    const s = await read(),
+    const s = await read(req.params.id as string),
       c = s.cases.find((c) => c.id === req.params.id);
     if (!c) {
       res.status(404).json({ error: "Case not found" });
       return;
     }
     const documents = s.documents.filter((d) => d.caseId === c.id);
-    res.json({ case: c, documents, findings: findings(documents) });
+    res.json({
+      case: c,
+      documents,
+      findings: findings(documents),
+      evidenceVersion: evidenceVersion(c, documents),
+    });
   });
   app.post(
     "/api/cases/:id/documents",
     async (req, res, next) => {
       requireOwnedCase(
-        (await read()).cases,
+        (await read(req.params.id as string)).cases,
         req.params.id as string,
         workspaceOwner(),
       );
       const id = randomUUID();
-      const lease = await useQuota(["uploads", "extractions"], id);
+      const lease = await quota(["uploads", "extractions"], id);
       res.locals.documentId = id;
       res.locals.extractionLease = lease;
       res.on("close", () => {
@@ -278,7 +301,11 @@ export function createApp(
     upload.single("file"),
     async (req, res) => {
       if (!req.file) throw Error("Choose a PDF of at most 10 MB");
-      if (!(await read()).cases.some((c) => c.id === req.params.id)) {
+      if (
+        !(await read(req.params.id as string)).cases.some(
+          (c) => c.id === req.params.id,
+        )
+      ) {
         await unlink(req.file.path);
         throw Object.assign(Error("Case not found"), { status: 404 });
       }
@@ -318,54 +345,119 @@ export function createApp(
         file,
       };
       try {
-        await mutate((s) => s.documents.push(d));
+        if (demo) await mutate((s) => s.documents.push(d));
+        else {
+          await addDocument(d, workspaceOwner());
+          notifyWorkers();
+        }
       } catch (error) {
-        await removeUncommittedPdf(file).catch(() => {});
-        await unlink(req.file.path).catch(() => {});
+        // COMMIT acknowledgement can be lost after a successful commit. Never
+        // delete an original here: the durable cleanup intent checks attachment.
+        if (demo || file.startsWith("s3://"))
+          await unlink(req.file.path).catch(() => {});
         throw error;
       }
       if (file.startsWith("s3://")) await unlink(req.file.path).catch(() => {});
       res.locals.processingStarted = true;
-      void processDoc(d.id, res.locals.extractionLease).catch(() => {});
+      if (demo)
+        void processDemoDoc(d.id, res.locals.extractionLease).catch(() => {});
       res.status(202).json(d);
     },
   );
+  app.get("/api/extraction-jobs", async (req, res) => {
+    const ids = z
+      .array(z.string().min(1).max(200))
+      .max(100)
+      .parse(
+        typeof req.query.ids === "string"
+          ? req.query.ids.split(",").filter(Boolean)
+          : [],
+      );
+    if (!ids.length) {
+      res.json([]);
+      return;
+    }
+    if (demo) {
+      res.json(
+        (await read()).documents
+          .filter((d) => ids.includes(d.id))
+          .map((d) => ({
+            documentId: d.id,
+            caseId: d.caseId,
+            status: d.status,
+            state:
+              d.status === "processing"
+                ? "processing"
+                : d.status === "failed"
+                  ? "failed"
+                  : "completed",
+          })),
+      );
+      return;
+    }
+    const rows = await pool!.query(
+      'SELECT d.id AS "documentId",d.case_id AS "caseId",d.payload->>\'status\' AS status,j.state,j.attempts,j.max_attempts AS "maxAttempts",j.available_at AS "retryAt",j.error FROM app_documents d JOIN app_cases c ON c.id=d.case_id LEFT JOIN extraction_jobs j ON j.document_id=d.id WHERE d.id=ANY($1::text[]) AND c.owner_id=$2 AND c.deleted_at IS NULL AND d.deleted_at IS NULL',
+      [ids, workspaceOwner()],
+    );
+    res.json(rows.rows);
+  });
   app.get("/api/documents/:id/file", async (req, res) => {
-    const d = (await read()).documents.find((d) => d.id === req.params.id);
+    const d = await readDocument(req.params.id as string);
     if (!d) {
       res.sendStatus(404);
       return;
     }
-    res
-      .type("pdf")
-      .set("Content-Disposition", "inline")
-      .send(await readPdf(d.file));
+    const bytes = await readPdf(d.file);
+    if (!(await readDocument(d.id))) {
+      res.sendStatus(404);
+      return;
+    }
+    res.type("pdf").set("Content-Disposition", "inline").send(bytes);
   });
   app.post("/api/documents/:id/retry", async (req, res) => {
     const id = req.params.id as string;
-    if (!(await read()).documents.some((d) => d.id === id))
+    const document = await readDocument(id);
+    if (!document)
       throw Object.assign(Error("Document not found"), { status: 404 });
-    const lease = await useQuota(["extractions"], id);
+    if (document.job && ["pending", "processing"].includes(document.job.state))
+      throw Object.assign(
+        Error(
+          "This document is already queued or processing. Wait for the current job.",
+        ),
+        { status: 409 },
+      );
+    const lease = await quota(["extractions"], id);
     try {
-      await mutate((s) => {
-        const d = s.documents.find((d) => d.id === id);
-        if (!d)
-          throw Object.assign(Error("Document not found"), { status: 404 });
-        d.status = "processing";
-      });
+      if (demo)
+        await updateDocument(id, (d) => {
+          if (demoJobs.has(id))
+            throw Object.assign(Error("This document is already processing."), {
+              status: 409,
+            });
+          d.status = "processing";
+        });
+      else
+        await caseTransaction(document.caseId, workspaceOwner(), (client) =>
+          enqueueExtraction(client, document, workspaceOwner(), true),
+        );
     } catch (error) {
       await lease.release().catch(() => {});
       throw error;
     }
-    void processDoc(id, lease).catch(() => {});
+    if (demo) void processDemoDoc(id, lease).catch(() => {});
+    else notifyWorkers();
     res.json({ status: "processing" });
   });
   app.patch("/api/documents/:id/facts/:index", async (req, res) => {
     const fact = FactSchema.parse(req.body);
-    await mutate((s) => {
-      const d = s.documents.find((d) => d.id === req.params.id);
+    await updateDocument(req.params.id as string, (d) => {
+      if (d.status === "processing")
+        throw Object.assign(
+          Error("Wait for extraction to finish before correcting facts."),
+          { status: 409 },
+        );
       const index = Number(req.params.index);
-      if (!d || !d.facts[index])
+      if (!d.facts[index])
         throw Object.assign(Error("Fact not found"), { status: 404 });
       const old = d.facts[index];
       d.facts[index] = normalizeFact({
@@ -398,14 +490,16 @@ export function createApp(
     res.json(result);
   });
   app.post("/api/cases/:id/questions", async (req, res) => {
-    const c = (await read()).cases.find((c) => c.id === req.params.id);
+    const c = (await read(req.params.id as string)).cases.find(
+      (c) => c.id === req.params.id,
+    );
     if (!c) throw Object.assign(Error("Case not found"), { status: 404 });
     const version = evidenceVersion(
       c,
-      (await read()).documents.filter((d) => d.caseId === c.id),
+      (await read(c.id)).documents.filter((d) => d.caseId === c.id),
     );
     const question = z.string().min(1).max(2000).parse(req.body.question);
-    await useQuota(["questions"]);
+    await quota(["questions"]);
     const result = await (options.answerCase || answer)(c, question);
     if (
       !publicDemo &&
@@ -417,7 +511,7 @@ export function createApp(
           captureMaintenance(current, docs, result);
       });
     }
-    if (!publicDemo) await saveAnswer(c.id, result);
+    if (!publicDemo) await saveAnswer(c.id, result, version);
     res.json(result);
   });
   app.use(express.static("dist"));
