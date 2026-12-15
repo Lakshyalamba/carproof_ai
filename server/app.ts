@@ -34,6 +34,8 @@ import {
 } from "./buyer-report";
 import { workspaceOwner } from "./workspace";
 import { installAuth, type SessionVerifier } from "./auth";
+import { useQuota, UsageError, type ExtractionLease } from "./usage";
+import { GenerationFailure } from "./generation-retry";
 import { resolveReference } from "./reference-citations";
 await mkdir("uploads", { recursive: true });
 export function createApp(
@@ -81,10 +83,16 @@ export function createApp(
           file.originalname.toLowerCase().endsWith(".pdf"),
       ),
   });
-  async function processDoc(id: string) {
+  async function processDoc(id: string, lease: ExtractionLease) {
     try {
       const d = (await read()).documents.find((d) => d.id === id)!;
-      const facts = await (options.extractDocument || extract)(d.file);
+      if (!(await lease.active())) return;
+      if (performance.now() >= lease.deadlineAt)
+        throw new GenerationFailure(504, 0, 0, true, true);
+      const facts = await (options.extractDocument || extract)(d.file, {
+        deadlineAt: lease.deadlineAt,
+      });
+      if (!(await lease.active())) return;
       await mutate((s) => {
         const x = s.documents.find((d) => d.id === id)!;
         x.facts = facts;
@@ -94,6 +102,7 @@ export function createApp(
         delete x.error;
       });
     } catch (e) {
+      if (!(await lease.active().catch(() => false))) return;
       await mutate((s) => {
         const d = s.documents.find((d) => d.id === id)!;
         d.status = "failed";
@@ -101,6 +110,8 @@ export function createApp(
           ? `Document provider unavailable (HTTP ${(e as { status: number }).status}). Retry this document.`
           : "Document extraction failed validation. Check the source PDF and retry.";
       });
+    } finally {
+      await lease.release().catch(() => {});
     }
   }
   app.get("/api/status", (_req, res) =>
@@ -169,9 +180,9 @@ export function createApp(
       res.sendStatus(404);
       return;
     }
-    res.json(
-      await search(c, z.string().min(1).max(2000).parse(req.body.question)),
-    );
+    const question = z.string().min(1).max(2000).parse(req.body.question);
+    await useQuota(["questions"]);
+    res.json(await search(c, question));
   });
   app.patch("/api/cases/:id/variant", async (req, res) => {
     const variant = z.string().trim().min(1).max(100).parse(req.body.variant);
@@ -249,12 +260,19 @@ export function createApp(
   });
   app.post(
     "/api/cases/:id/documents",
-    async (req, _res, next) => {
+    async (req, res, next) => {
       requireOwnedCase(
         (await read()).cases,
         req.params.id as string,
         workspaceOwner(),
       );
+      const id = randomUUID();
+      const lease = await useQuota(["uploads", "extractions"], id);
+      res.locals.documentId = id;
+      res.locals.extractionLease = lease;
+      res.on("close", () => {
+        if (!res.locals.processingStarted) void lease.release().catch(() => {});
+      });
       next();
     },
     upload.single("file"),
@@ -263,6 +281,16 @@ export function createApp(
       if (!(await read()).cases.some((c) => c.id === req.params.id)) {
         await unlink(req.file.path);
         throw Object.assign(Error("Case not found"), { status: 404 });
+      }
+      if (
+        !(await (res.locals.extractionLease as ExtractionLease).active()) ||
+        performance.now() >= res.locals.extractionLease.deadlineAt
+      ) {
+        await unlink(req.file.path).catch(() => {});
+        throw new UsageError(
+          "Upload reservation expired. Please upload the PDF again.",
+          1,
+        );
       }
       const bytes = await readFile(req.file.path);
       if (bytes.subarray(0, 5).toString() !== "%PDF-") {
@@ -281,7 +309,7 @@ export function createApp(
         throw error;
       }
       const d = {
-        id: randomUUID(),
+        id: res.locals.documentId as string,
         caseId: req.params.id as string,
         name: req.file.originalname,
         kind,
@@ -297,7 +325,8 @@ export function createApp(
         throw error;
       }
       if (file.startsWith("s3://")) await unlink(req.file.path).catch(() => {});
-      void processDoc(d.id);
+      res.locals.processingStarted = true;
+      void processDoc(d.id, res.locals.extractionLease).catch(() => {});
       res.status(202).json(d);
     },
   );
@@ -313,12 +342,22 @@ export function createApp(
       .send(await readPdf(d.file));
   });
   app.post("/api/documents/:id/retry", async (req, res) => {
-    await mutate((s) => {
-      const d = s.documents.find((d) => d.id === req.params.id);
-      if (!d) throw Object.assign(Error("Document not found"), { status: 404 });
-      d.status = "processing";
-    });
-    void processDoc(req.params.id as string);
+    const id = req.params.id as string;
+    if (!(await read()).documents.some((d) => d.id === id))
+      throw Object.assign(Error("Document not found"), { status: 404 });
+    const lease = await useQuota(["extractions"], id);
+    try {
+      await mutate((s) => {
+        const d = s.documents.find((d) => d.id === id);
+        if (!d)
+          throw Object.assign(Error("Document not found"), { status: 404 });
+        d.status = "processing";
+      });
+    } catch (error) {
+      await lease.release().catch(() => {});
+      throw error;
+    }
+    void processDoc(id, lease).catch(() => {});
     res.json({ status: "processing" });
   });
   app.patch("/api/documents/:id/facts/:index", async (req, res) => {
@@ -365,10 +404,9 @@ export function createApp(
       c,
       (await read()).documents.filter((d) => d.caseId === c.id),
     );
-    const result = await (options.answerCase || answer)(
-      c,
-      z.string().min(1).max(2000).parse(req.body.question),
-    );
+    const question = z.string().min(1).max(2000).parse(req.body.question);
+    await useQuota(["questions"]);
+    const result = await (options.answerCase || answer)(c, question);
     if (
       !publicDemo &&
       result.state === "answered" &&
@@ -392,14 +430,17 @@ export function createApp(
       _req: express.Request,
       res: express.Response,
       _next: express.NextFunction,
-    ) =>
+    ) => {
+      if (err instanceof UsageError)
+        res.set("Retry-After", String(err.retryAfter));
       res
         .status(
-          [401, 403, 404, 409, 413, 503].includes(err.status)
+          [401, 403, 404, 409, 413, 429, 503].includes(err.status)
             ? err.status
             : 400,
         )
-        .json({ error: err.message || "Request failed" }),
+        .json({ error: err.message || "Request failed" });
+    },
   );
 
   return app;

@@ -23,7 +23,10 @@ export function createGenerator(
     fetch?: typeof fetch;
   } = {},
 ) {
-  return async (body: unknown, context: { deadlineAt?: number } = {}) => {
+  return async (
+    body: unknown,
+    context: { deadlineAt?: number; isActive?: () => Promise<boolean> } = {},
+  ) => {
     let retryAfter: string | undefined;
     if (!options.client && !process.env.GEMINI_API_KEY)
       throw Error("GEMINI_API_KEY is required");
@@ -44,6 +47,17 @@ export function createGenerator(
     return retryGeneration(
       async ({ signal, timeoutMs }) => {
         retryAfter = undefined;
+        if (context.isActive && !(await context.isActive()))
+          throw Object.assign(Error("Extraction cancelled"), { status: 410 });
+        if (
+          signal.aborted ||
+          (context.deadlineAt !== undefined &&
+            (options.clock?.now() ?? performance.now()) >= context.deadlineAt)
+        )
+          throw Object.assign(Error("Generation deadline exceeded"), {
+            name: "AbortError",
+            status: 504,
+          });
         try {
           const request = structuredClone(body) as GenerateContentParameters;
           request.config = {

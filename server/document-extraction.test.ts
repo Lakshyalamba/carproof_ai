@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -217,4 +218,36 @@ test("buyer correction clears only resolved review fields while preserving sourc
   assert.equal(f.excerpt, "Odometer: 58000 km");
   assert.ok(!f.reviewReasons?.some((r) => /odometer/i.test(r)));
   assert.ok(f.reviewReasons?.some((r) => /items/i.test(r)));
+});
+
+test("an expired whole-extraction budget makes no Gemini attempt", () => {
+  execFileSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `
+    import assert from 'node:assert/strict';
+    import { extractPdf } from './server/document-extraction.ts';
+    await assert.rejects(extractPdf(process.argv[1], { deadlineAt: performance.now() - 1 }),
+      error => error.name === 'GenerationFailure' && error.deadlineExceeded && error.attempts === 0);
+  `,
+      fixtures.readable,
+    ],
+    {
+      env: {
+        ...process.env,
+        DEMO_MODE: "false",
+        PUBLIC_DEMO: "false",
+        DATABASE_URL: "",
+        GEMINI_API_KEY: "synthetic-not-a-real-key",
+        OCR_URL: "",
+        PDF_STORAGE: "local",
+      },
+      stdio: "pipe",
+      timeout: 10000,
+    },
+  );
 });

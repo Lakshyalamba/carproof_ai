@@ -7,7 +7,11 @@ import { z } from "zod";
 import { FactSchema, type Fact } from "./domain";
 import { generate } from "./generation";
 import { generationModel } from "./config";
-import { GenerationFailure, retryGeneration } from "./generation-retry";
+import {
+  GenerationFailure,
+  retryGeneration,
+  transientStatus,
+} from "./generation-retry";
 import { demo } from "./store";
 export type PdfPage = { page: number; text: string; scan: boolean };
 export const MAX_PDF_PAGES = 50;
@@ -207,39 +211,51 @@ function demoText(p: PdfPage): Fact {
 }
 export interface ExtractionAdapters {
   mode: "demo" | "live";
+  deadlineAt?: number;
+  isActive?: () => Promise<boolean>;
   complete: (body: unknown) => Promise<{ text?: string }>;
   ocrUrl?: string;
   ocr?: (bytes: Uint8Array) => Promise<string>;
   demoFacts?: (hash: string) => Promise<Record<string, Fact[]> | undefined>;
 }
-async function ocrPage(bytes: Uint8Array, url: string) {
-  return retryGeneration(async ({ signal }) => {
-    const r = await fetch(url, {
-      method: "POST",
-      signal,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${process.env.OCR_API_KEY || ""}`,
-      },
-      body: JSON.stringify({
-        base64: Buffer.from(bytes).toString("base64"),
-        mimeType: "application/pdf",
-      }),
-    });
-    if (!r.ok)
-      throw {
-        status: r.status,
-        retryAfter: r.headers.get("retry-after") || undefined,
-      };
-    const parsed = z
-      .object({
-        pages: z
-          .array(z.object({ page: z.literal(1), text: z.string() }))
-          .length(1),
-      })
-      .parse(await r.json());
-    return parsed.pages[0].text;
-  });
+async function ocrPage(
+  bytes: Uint8Array,
+  url: string,
+  deadlineAt?: number,
+  isActive?: () => Promise<boolean>,
+) {
+  return retryGeneration(
+    async ({ signal }) => {
+      if (isActive && !(await isActive()))
+        throw Object.assign(Error("Extraction cancelled"), { status: 410 });
+      const r = await fetch(url, {
+        method: "POST",
+        signal,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.OCR_API_KEY || ""}`,
+        },
+        body: JSON.stringify({
+          base64: Buffer.from(bytes).toString("base64"),
+          mimeType: "application/pdf",
+        }),
+      });
+      if (!r.ok)
+        throw {
+          status: r.status,
+          retryAfter: r.headers.get("retry-after") || undefined,
+        };
+      const parsed = z
+        .object({
+          pages: z
+            .array(z.object({ page: z.literal(1), text: z.string() }))
+            .length(1),
+        })
+        .parse(await r.json());
+      return parsed.pages[0].text;
+    },
+    { deadlineAt },
+  );
 }
 export async function extractPdfBytes(
   bytes: Uint8Array,
@@ -327,7 +343,7 @@ export async function extractPdfBytes(
     if (a.ocrUrl) {
       const text = await (a.ocr
         ? a.ocr(pageBytes)
-        : ocrPage(pageBytes, a.ocrUrl));
+        : ocrPage(pageBytes, a.ocrUrl, a.deadlineAt, a.isActive));
       if (!text.trim()) {
         facts.push(
           unknown(p.page, "external-ocr", "OCR returned no readable content."),
@@ -407,16 +423,24 @@ async function knownDemoFacts(hash: string) {
     return undefined;
   }
 }
-export async function extractPdf(file: string): Promise<Fact[]> {
+export async function extractPdf(
+  file: string,
+  context: { deadlineAt?: number; isActive?: () => Promise<boolean> } = {},
+): Promise<Fact[]> {
   try {
     return await extractPdfBytes(await readPdf(file), {
       mode: demo ? "demo" : "live",
-      complete: generate,
+      complete: (body) => generate(body, context),
+      deadlineAt: context.deadlineAt,
+      isActive: context.isActive,
       ocrUrl: process.env.OCR_URL,
       demoFacts: knownDemoFacts,
     });
   } catch (error) {
     if (error instanceof GenerationFailure) throw error;
+    const status = Number((error as { status?: number })?.status);
+    if (transientStatus(status))
+      throw new GenerationFailure(status, 0, 0, true);
     // Raw parser/provider causes can contain document text and must not cross this boundary.
     // eslint-disable-next-line preserve-caught-error
     throw Error(

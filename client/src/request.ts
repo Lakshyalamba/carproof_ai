@@ -26,10 +26,16 @@ export async function request(url: string, options?: RequestInit) {
     window.dispatchEvent(new Event("session-invalid"));
   if (!response.ok) {
     const body = await response.json().catch(() => null);
+    const retryAfter =
+      response.status === 429 ? Number(response.headers.get("Retry-After")) : 0;
+    const retryMessage =
+      Number.isFinite(retryAfter) && retryAfter > 0
+        ? ` Try again in ${Math.ceil(retryAfter / 60)} minute${retryAfter > 60 ? "s" : ""}.`
+        : "";
     throw Error(
-      typeof body?.error === "string"
+      (typeof body?.error === "string"
         ? body.error
-        : `Request failed (HTTP ${response.status})`,
+        : `Request failed (HTTP ${response.status})`) + retryMessage,
     );
   }
   return response;

@@ -357,3 +357,25 @@ test("an exhausted final generation retains completed tool evidence without reru
     }
   }
 });
+
+test("a cancelled extraction never sends another Gemini request", async () => {
+  let calls = 0;
+  const generator = createGenerator({
+    client: {
+      models: {
+        generateContent: async () => {
+          calls++;
+          return { text: "should not run" } as any;
+        },
+      },
+    },
+  });
+  await assert.rejects(
+    generator({}, { isActive: async () => false }),
+    (error) =>
+      error instanceof GenerationFailure &&
+      error.status === 410 &&
+      !error.retryable,
+  );
+  assert.equal(calls, 0);
+});
