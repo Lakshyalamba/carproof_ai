@@ -1,3 +1,4 @@
+import { createPoller } from "./polling";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Case, Doc, Fact, Finding, Citation } from "../../server/domain";
@@ -168,6 +169,7 @@ function App({
       case: Case;
       documents: Doc[];
       findings: Finding[];
+      evidenceVersion?: string;
     } | null>(null),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
@@ -191,7 +193,8 @@ function App({
       name: string;
     } | null>(null);
   const selected = useRef(id),
-    epoch = useRef(0);
+    epoch = useRef(0),
+    poller = useRef<ReturnType<typeof createPoller> | null>(null);
   selected.current = id;
   const isEntry =
     publicDemo &&
@@ -206,36 +209,14 @@ function App({
     );
   }
   function choose(c: Case) {
+    selected.current = c.id;
     setId(c.id);
     setError("");
     setView("overview");
     history.replaceState(null, "", `?case=${encodeURIComponent(c.id)}`);
   }
   async function refresh() {
-    const target = id,
-      g = epoch.current;
-    try {
-      const s = await api("/cases");
-      if (g !== epoch.current) return;
-      setCases(s.cases);
-      setCaseDocuments(s.documents);
-      if (!s.cases.some((c: Case) => c.id === target)) {
-        setData(null);
-        setAnswers([]);
-        setId(s.cases[0]?.id || "");
-        if (!s.cases.length) setView("cases");
-        return;
-      }
-      const d = await api(`/cases/${target}`);
-      if (g !== epoch.current) return;
-      setData(d);
-      const a = await api(`/cases/${target}/answers`);
-      if (g === epoch.current) setAnswers(a);
-    } catch (e) {
-      if (g === epoch.current) setError((e as Error).message);
-    } finally {
-      if (g === epoch.current) setLoading(false);
-    }
+    await poller.current?.refresh();
   }
   useEffect(() => {
     epoch.current++;
@@ -246,23 +227,128 @@ function App({
     setPreview(null);
     setReference(null);
     setUploadStatus("");
-    let pending = false;
-    const poll = () => {
-      if (pending) return;
-      pending = true;
-      void refresh().finally(() => {
-        pending = false;
-      });
-    };
-    poll();
-    const timer = setInterval(poll, 5000);
+    setDeleting(null);
+    let documents: Doc[] = [];
+    let version: string | undefined;
+    const controller = createPoller({
+      visible: () => !document.hidden,
+      interval: () => {
+        const pending = documents.filter((d) => d.status === "processing");
+        if (pending.some((d) => d.job?.state !== "pending")) return 5000;
+        const wait = Math.min(
+          ...pending.map((d) => Date.parse(d.job?.retryAt || "") - Date.now()),
+        );
+        return Number.isFinite(wait)
+          ? Math.min(60000, Math.max(5000, wait))
+          : 5000;
+      },
+      run: async (full, signal) => {
+        const g = epoch.current;
+        const valid = () =>
+          g === epoch.current && selected.current === id && !signal.aborted;
+        try {
+          if (full) {
+            const s = await api("/cases?summary=1", { signal });
+            if (!valid()) return false;
+            setCases(s.cases);
+            setCaseDocuments(s.documents);
+            documents = s.documents;
+            if (!s.cases.some((c: Case) => c.id === id)) {
+              setData(null);
+              setAnswers([]);
+              setId(s.cases[0]?.id || "");
+              if (!s.cases.length) setView("cases");
+              return false;
+            }
+            const [d, a] = await Promise.all([
+              api(`/cases/${id}`, { signal }),
+              api(`/cases/${id}/answers`, { signal }),
+            ]);
+            if (!valid()) return false;
+            if (version && version !== d.evidenceVersion) {
+              setReply(null);
+              setReference(null);
+            }
+            version = d.evidenceVersion;
+            setData(d);
+            setAnswers(a);
+            setPreview((p) =>
+              p && !d.documents.some((doc: Doc) => doc.id === p.documentId)
+                ? null
+                : p,
+            );
+          } else {
+            const pending = documents
+              .filter((d) => d.status === "processing")
+              .slice(0, 100);
+            if (!pending.length) return false;
+            const rows = await api(
+              `/extraction-jobs?ids=${encodeURIComponent(pending.map((d) => d.id).join(","))}`,
+              { signal },
+            );
+            if (!valid()) return false;
+            const changed = pending.some((d) => {
+              const row = rows.find((r: any) => r.documentId === d.id);
+              return !row || row.status !== d.status;
+            });
+            documents = documents.flatMap((d) => {
+              if (!pending.some((p) => p.id === d.id)) return [d];
+              const row = rows.find((r: any) => r.documentId === d.id);
+              return row
+                ? [{ ...d, status: row.status, job: { ...d.job, ...row } }]
+                : [];
+            });
+            setCaseDocuments(documents);
+            if (changed) {
+              const d = await api(`/cases/${id}`, { signal });
+              if (!valid()) return false;
+              if (version && version !== d.evidenceVersion) {
+                setReply(null);
+                setReference(null);
+              }
+              version = d.evidenceVersion;
+              setData(d);
+              setPreview((p) =>
+                p && !d.documents.some((doc: Doc) => doc.id === p.documentId)
+                  ? null
+                  : p,
+              );
+            } else
+              setData((current) =>
+                current
+                  ? {
+                      ...current,
+                      documents: current.documents.map(
+                        (d) => documents.find((x) => x.id === d.id) || d,
+                      ),
+                    }
+                  : current,
+              );
+          }
+          if (valid()) setError("");
+          return documents.some((d) => d.status === "processing");
+        } catch (e) {
+          if (valid()) setError((e as Error).message);
+          if (valid() && !full) void controller.refresh();
+          return documents.some((d) => d.status === "processing");
+        } finally {
+          if (valid()) setLoading(false);
+        }
+      },
+    });
+    poller.current = controller;
+    void controller.refresh();
+    const visible = () => controller.visibilityChanged();
     const nav = () => {
       if (location.hash !== "#workspace") setView(viewFromUrl());
     };
+    document.addEventListener("visibilitychange", visible);
     window.addEventListener("hashchange", nav);
     return () => {
       epoch.current++;
-      clearInterval(timer);
+      controller.stop();
+      if (poller.current === controller) poller.current = null;
+      document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("hashchange", nav);
     };
   }, [id]);
@@ -300,7 +386,17 @@ function App({
     );
   }
   function openReference(url: string) {
-    void act(async () => setReference(await api(url.replace(/^\/api/, ""))));
+    const target = selected.current,
+      g = epoch.current;
+    void api(url.replace(/^\/api/, ""))
+      .then((value) => {
+        if (selected.current === target && epoch.current === g)
+          setReference(value);
+      })
+      .catch((e: Error) => {
+        if (selected.current === target && epoch.current === g)
+          setError(e.message);
+      });
   }
   async function ask(q = question) {
     const target = id;
@@ -501,7 +597,13 @@ function App({
                                   ["review", "failed"].includes(d.status),
                               )
                             ? "Evidence needs review"
-                            : "Ready to investigate"}
+                            : caseDocuments.some(
+                                  (d) =>
+                                    d.caseId === c.id &&
+                                    d.status === "processing",
+                                )
+                              ? "Processing documents"
+                              : "Ready to investigate"}
                       </span>
                     </div>
                     <span className="text-link">Open investigation</span>
@@ -603,6 +705,7 @@ function App({
                     key={id}
                     caseId={id}
                     readOnly={publicDemo}
+                    revision={data.evidenceVersion}
                     onCitation={setPreview}
                     onReference={openReference}
                     onInvestigation={() => switchView("maintenance")}
@@ -878,8 +981,12 @@ function App({
                             </div>
                             {d.status === "processing" && (
                               <p className="loading" role="status">
-                                Reading the document and preserving original
-                                page references…
+                                {d.job?.state === "pending"
+                                  ? "Queued for extraction"
+                                  : "Reading the document and preserving original page references…"}
+                                {d.job &&
+                                  ` · Attempt ${d.job.attempts} of ${d.job.maxAttempts}`}
+                                {d.job?.error && ` · ${d.job.error}`}
                               </p>
                             )}
                             {d.error && (
@@ -914,21 +1021,25 @@ function App({
                                 Delete document
                               </button>
                             )}
-                            {d.status === "failed" && !publicDemo && (
-                              <button
-                                disabled={busy}
-                                onClick={() =>
-                                  void act(async () => {
-                                    await api(
-                                      `/documents/${d.id}/retry`,
-                                      json({}),
-                                    );
-                                  })
-                                }
-                              >
-                                Retry extraction
-                              </button>
-                            )}
+                            {(d.status === "failed" ||
+                              (d.status === "processing" && !d.job)) &&
+                              !publicDemo && (
+                                <button
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void act(async () => {
+                                      await api(
+                                        `/documents/${d.id}/retry`,
+                                        json({}),
+                                      );
+                                    })
+                                  }
+                                >
+                                  {d.status === "processing"
+                                    ? "Retry stalled extraction"
+                                    : "Retry extraction"}
+                                </button>
+                              )}
                             <div className="document-facts">
                               {d.facts.map((f, i) => (
                                 <div className="fact-row" key={i}>

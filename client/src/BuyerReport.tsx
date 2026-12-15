@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import { createPoller } from "./polling";
+import React, { useEffect, useState, useRef } from "react";
 import type { Citation } from "../../server/domain";
 import type {
   BuyerReport as Report,
@@ -85,12 +86,14 @@ function FollowUp({
 }
 export function BuyerReport({
   caseId,
+  revision,
   readOnly = false,
   onCitation,
   onReference,
   onInvestigation,
 }: {
   caseId: string;
+  revision?: string;
   readOnly?: boolean;
   onCitation: (citation: Citation) => void;
   onReference: (url: string) => void;
@@ -99,33 +102,34 @@ export function BuyerReport({
   const [printPreview, setPrintPreview] = useState(false);
   const [report, setReport] = useState<Report | null>(null),
     [error, setError] = useState("");
+  const loader = useRef<ReturnType<typeof createPoller> | null>(null);
   useEffect(() => {
-    let active = true,
-      pending = false;
-    const refresh = () => {
-      if (pending) return;
-      pending = true;
-      void api(`/cases/${caseId}/report`)
-        .then((value) => {
-          if (active) {
+    let active = true;
+    const controller = createPoller({
+      visible: () => !document.hidden,
+      run: async (_full, signal) => {
+        try {
+          const value = await api(`/cases/${caseId}/report`, { signal });
+          if (active && !signal.aborted) {
             setReport(value);
             setError("");
           }
-        })
-        .catch((error: Error) => {
-          if (active) setError(error.message);
-        })
-        .finally(() => {
-          pending = false;
-        });
-    };
-    refresh();
-    const timer = setInterval(refresh, 4000);
+        } catch (error) {
+          if (active && !signal.aborted) setError((error as Error).message);
+        }
+        return false;
+      },
+    });
+    loader.current = controller;
+    void controller.refresh();
+    const visible = () => controller.visibilityChanged();
+    document.addEventListener("visibilitychange", visible);
     return () => {
       active = false;
-      clearInterval(timer);
+      controller.stop();
+      document.removeEventListener("visibilitychange", visible);
     };
-  }, [caseId]);
+  }, [caseId, revision]);
   if (!report)
     return (
       <section className="buyer-report card">
@@ -222,7 +226,7 @@ export function BuyerReport({
                       fingerprint: item.fingerprint,
                     }),
                   });
-                  setReport(await api(`/cases/${caseId}/report`));
+                  await loader.current?.refresh();
                 }}
               >
                 <div className="report-sources">
