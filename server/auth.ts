@@ -1,3 +1,9 @@
+import {
+  recoveryPaths,
+  recoveryBody,
+  recoveryResult,
+  isResetRequest,
+} from "./password-recovery";
 import { publicDemo } from "./portfolio";
 import type { Request, Response, NextFunction, Express } from "express";
 import {
@@ -8,6 +14,7 @@ import {
   type RequestContext,
 } from "@neon/auth/server";
 import { inWorkspace } from "./workspace";
+export type AuthProxy = typeof handleAuthProxyRequest;
 export type AuthUser = {
   id: string;
   name: string;
@@ -94,6 +101,7 @@ export function installAuth(
   app: Express,
   isDemo: boolean,
   verify: SessionVerifier = verifySession,
+  proxy: AuthProxy = handleAuthProxyRequest,
 ) {
   app.use("/api", (_req, res, next) => {
     res.set("Cache-Control", "no-store, private").set("Pragma", "no-cache");
@@ -115,6 +123,7 @@ export function installAuth(
     "email-otp/verify-email",
     "forget-password/email-otp",
     "email-otp/reset-password",
+    ...recoveryPaths,
   ]);
   const attempts = new Map<string, { count: number; until: number }>();
   app.post("/api/auth/*path", csrf, async (req, res) => {
@@ -149,23 +158,42 @@ export function installAuth(
       return;
     }
     if (attempts.size > 1000) attempts.delete(attempts.keys().next().value!);
+    let requestBody = req.body;
+    if (recoveryPaths.has(path)) {
+      try {
+        requestBody = recoveryBody(path, req.body, origin(req));
+      } catch {
+        res
+          .status(400)
+          .json({
+            error:
+              "Enter a valid email, reset code or link, and a password of 8–128 characters.",
+          });
+        return;
+      }
+    }
     const headers = new Headers();
     for (const name of ["content-type", "cookie", "origin", "user-agent"]) {
       const v = req.get(name);
       if (v) headers.set(name, v);
     }
     try {
-      const response = await handleAuthProxyRequest({
+      const response = await proxy({
         ...config(),
         request: new globalThis.Request(new URL(req.originalUrl, origin(req)), {
           method: req.method,
           headers,
-          body: JSON.stringify(req.body),
+          body: JSON.stringify(requestBody),
         }),
         path,
       });
       for (const cookie of response.headers.getSetCookie())
         res.append("Set-Cookie", cookie);
+      if (recoveryPaths.has(path)) {
+        const result = recoveryResult(path, response.status);
+        res.status(result.status).json(result.body);
+        return;
+      }
       const body = await response.json().catch(() => null);
       if (!response.ok) {
         res.status(response.status).json({
@@ -183,6 +211,11 @@ export function installAuth(
       // Upstream token/session values stay in HTTP-only cookies, never response JSON.
       res.json({ success: true, verificationRequired: !body?.user });
     } catch {
+      if (isResetRequest(path)) {
+        const result = recoveryResult(path, 503);
+        res.status(result.status).json(result.body);
+        return;
+      }
       res.status(503).json({
         error: "Sign-in service temporarily unavailable. Please retry.",
       });

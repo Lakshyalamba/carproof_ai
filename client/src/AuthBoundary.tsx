@@ -1,3 +1,4 @@
+import { PasswordRecovery, resetLink } from "./PasswordRecovery";
 import React, { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { api, invalidateRequests, expectUser } from "./request";
@@ -17,6 +18,8 @@ export function AuthBoundary({
 }: {
   children: (session: Session, signOut: () => void) => React.ReactNode;
 }) {
+  const [link, setLink] = useState(() => resetLink(window.location.search));
+  const [recovering, setRecovering] = useState(!!link);
   const [session, setSession] = useState<Session | null>(null),
     [error, setError] = useState(""),
     [checking, setChecking] = useState(true),
@@ -114,6 +117,17 @@ export function AuthBoundary({
       clearInterval(timer);
     };
   }, []);
+  if (recovering)
+    return (
+      <PasswordRecovery
+        link={link}
+        close={() => {
+          setLink(null);
+          setRecovering(false);
+          void check(true);
+        }}
+      />
+    );
   if (checking)
     return (
       <main className="auth-screen">
@@ -209,6 +223,18 @@ export function AuthBoundary({
               {busy ? "Please wait…" : signUp ? "Create account" : "Sign in"}
             </button>
           </form>
+        )}
+        {!signUp && (
+          <button
+            className="secondary"
+            disabled={busy}
+            onClick={() => {
+              setError("");
+              setRecovering(true);
+            }}
+          >
+            Forgot password?
+          </button>
         )}
         <button
           className="secondary"
