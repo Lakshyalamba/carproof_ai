@@ -108,21 +108,54 @@ export function validateGrounding(
     // An interval-bearing answer must cite supporting words, not just the title.
     return { ...passage, excerpt: ref.excerpt };
   });
-  // Mileage evidence can be mentioned, but each claimed maintenance interval must be present in a cited excerpt.
-  const intervalPattern =
+  // Never pool odometer readings with maintenance intervals. Classify each
+  // numerical clause conservatively; ambiguous claims fail closed. This is a
+  // provenance check, not a general natural-language entailment proof.
+  const quantityPattern =
     /\b(\d[\d,]*(?:\.\d+)?)\s*(km|kilomet(?:er|re)s?|months?|years?)\b/gi;
+  const key = (m: RegExpMatchArray) =>
+    `${Number(m[1].replaceAll(",", ""))}:${/^k/i.test(m[2]) ? "km" : /^year/i.test(m[2]) ? "year" : "month"}`;
   const quantities = (text: string) =>
-    [...text.matchAll(intervalPattern)].map(
-      (m) =>
-        `${Number(m[1].replaceAll(",", ""))}:${/^k/i.test(m[2]) ? "km" : /^year/i.test(m[2]) ? "year" : "month"}`,
-    );
-  const supported = new Set(
-    [
-      ...references.map((r) => r.excerpt),
-      ...result.citations.map((r) => r.excerpt),
-    ].flatMap(quantities),
+    [...text.matchAll(quantityPattern)].map(key);
+  const maintenanceNumbers = new Set(
+    references.flatMap((r) => quantities(r.excerpt)),
   );
-  if (quantities(result.text).some((q) => !supported.has(q)))
-    throw Error("Answer contains an unsupported interval or reading");
+  const documentNumbers = new Set(
+    result.citations.flatMap((r) => quantities(r.excerpt)),
+  );
+  for (const clause of result.text.split(
+    /(?:[;!?\n]|\.(?!\d)|\b(?:whereas|while|but)\b)/i,
+  )) {
+    for (const m of clause.matchAll(quantityPattern)) {
+      const before = clause.slice(0, m.index);
+      const after = clause.slice(m.index! + m[0].length);
+      const interval =
+        /\b(?:every|each|per|interval|schedule|recommended|recommend|recommendation|due|replace|replacement|change|inspect|inspection|renew|routine|around)\b/i.test(
+          before,
+        ) || /^\s*(?:service\s+)?intervals?\b/i.test(after);
+      const vehicle =
+        /\b(?:odometer|mileage|reading|readings|invoice|listing|record|records|recorded|documented|completed|performed|shows|showed|replaced|changed|serviced|driven|travelled|traveled|clocked)\b/i.test(
+          before,
+        ) ||
+        /\b(?:car|vehicle|it)\s+(?:has|shows|reads|had)\b/i.test(before) ||
+        /^\s*(?:on|in)\s+(?:the\s+)?(?:invoice|listing|record|odometer)\b/i.test(
+          after,
+        );
+      // Explicit recommendations cannot borrow a number from a vehicle document,
+      // even if that document is mentioned in the same clause.
+      const supported =
+        interval || !/^k/i.test(m[2])
+          ? maintenanceNumbers
+          : vehicle || !maintenance
+            ? documentNumbers
+            : new Set<string>();
+      if (!supported.has(key(m)))
+        throw Error("Answer contains an unsupported interval or reading");
+    }
+  }
   return references;
+}
+
+export function invalidateCaseReferences(caseId: string) {
+  for(const [id,request] of sources) if(request.caseId===caseId) sources.delete(id);
 }

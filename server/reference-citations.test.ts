@@ -1,0 +1,137 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { validateGrounding } from "./reference-citations";
+import { loadReferences } from "./retrieval";
+import type { Case } from "./domain";
+const vehicle: Case = {
+  id: "grounding-test",
+  name: "Synthetic",
+  make: "Maruti Suzuki",
+  model: "Swift",
+  year: 2019,
+  variant: "Petrol",
+};
+const evidence = [
+  {
+    documentId: "invoice",
+    page: 2,
+    excerpt: "Synthetic invoice. Odometer: 58,000 km.",
+  },
+];
+test("maintenance intervals cannot borrow an odometer number, even with both citations", async () => {
+  const [ref] = await loadReferences();
+  for (const text of [
+    "Replace engine oil every 58,000 km.",
+    "The invoice shows 58,000 km; replace engine oil every 58,000 km.",
+    "The invoice recommends replacing engine oil at a 58,000 km interval.",
+    "Change oil every 58,000 kilometres.",
+  ]) {
+    assert.throws(
+      () =>
+        validateGrounding(
+          {
+            text,
+            citations: evidence,
+            references: [{ passageId: ref.passageId, excerpt: ref.text }],
+          },
+          vehicle,
+          [ref],
+          evidence,
+          true,
+        ),
+      /unsupported/,
+    );
+  }
+});
+test("vehicle mileage cannot borrow a maintenance interval", async () => {
+  const [ref] = await loadReferences();
+  for (const text of [
+    "The odometer shows 10,000 km.",
+    "This vehicle has 10,000 km.",
+    "10,000 km.",
+  ])
+    assert.throws(
+      () =>
+        validateGrounding(
+          {
+            text,
+            citations: evidence,
+            references: [{ passageId: ref.passageId, excerpt: ref.text }],
+          },
+          vehicle,
+          [ref],
+          evidence,
+          true,
+        ),
+      /unsupported/,
+    );
+});
+test("applicable Petrol and Diesel intervals and separately attributed odometer readings pass", async () => {
+  const refs = await loadReferences();
+  for (const variant of ["Petrol", "Diesel"]) {
+    const ref = refs.find((r) => r.variant === variant)!;
+    const interval =
+      variant === "Petrol" ? "10,000 km or 12 months" : "7,000 km or 6 months";
+    assert.doesNotThrow(() =>
+      validateGrounding(
+        {
+          text: `The invoice shows 58,000 km. Inspect engine oil every ${interval}.`,
+          citations: evidence,
+          references: [{ passageId: ref.passageId, excerpt: ref.text }],
+        },
+        { ...vehicle, variant },
+        [ref],
+        evidence,
+        true,
+      ),
+    );
+  }
+  assert.doesNotThrow(() =>
+    validateGrounding(
+      {
+        text: "The invoice shows 58000 km.",
+        citations: evidence,
+        references: [],
+      },
+      vehicle,
+      [],
+      evidence,
+      false,
+    ),
+  );
+});
+test("uncited maintenance numbers and non-applicable variants remain rejected", async () => {
+  const refs = await loadReferences();
+  const petrol = refs.find((r) => r.variant === "Petrol")!,
+    diesel = refs.find((r) => r.variant === "Diesel")!;
+  assert.throws(
+    () =>
+      validateGrounding(
+        {
+          text: "Replace oil every 10,000 km.",
+          citations: [],
+          references: [{ passageId: petrol.passageId, excerpt: "Synthetic" }],
+        },
+        vehicle,
+        [petrol],
+        [],
+        true,
+      ),
+    /unsupported|Invalid/,
+  );
+  assert.throws(
+    () =>
+      validateGrounding(
+        {
+          text: "Replace oil every 7,000 km.",
+          citations: [],
+          references: [{ passageId: diesel.passageId, excerpt: diesel.text }],
+        },
+        vehicle,
+        [diesel],
+        [],
+        true,
+      ),
+    /Invalid maintenance/,
+  );
+});
