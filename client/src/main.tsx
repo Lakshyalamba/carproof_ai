@@ -184,7 +184,12 @@ function App({
     } | null>(null),
     [answers, setAnswers] = useState<{ id: string; question: string }[]>([]),
     [uploading, setUploading] = useState(false),
-    [uploadStatus, setUploadStatus] = useState("");
+    [uploadStatus, setUploadStatus] = useState(""),
+    [deleting, setDeleting] = useState<{
+      kind: "case" | "document";
+      id: string;
+      name: string;
+    } | null>(null);
   const selected = useRef(id),
     epoch = useRef(0);
   selected.current = id;
@@ -540,6 +545,21 @@ function App({
                     </p>
                   </div>
                 </div>
+                {!publicDemo && (
+                  <button
+                    className="secondary no-print"
+                    disabled={busy}
+                    onClick={() =>
+                      setDeleting({
+                        kind: "case",
+                        id: data.case.id,
+                        name: data.case.name,
+                      })
+                    }
+                  >
+                    Delete case
+                  </button>
+                )}
                 <nav className="case-tabs no-print" aria-label="Case views">
                   {(
                     [
@@ -879,6 +899,21 @@ function App({
                             >
                               Open PDF
                             </button>
+                            {!publicDemo && (
+                              <button
+                                className="secondary"
+                                disabled={busy}
+                                onClick={() =>
+                                  setDeleting({
+                                    kind: "document",
+                                    id: d.id,
+                                    name: d.name,
+                                  })
+                                }
+                              >
+                                Delete document
+                              </button>
+                            )}
                             {d.status === "failed" && !publicDemo && (
                               <button
                                 disabled={busy}
@@ -1504,6 +1539,53 @@ function App({
               />
             </section>
           </div>
+        </Dialog>
+      )}
+      {deleting && (
+        <Dialog
+          title={`Delete ${deleting.kind}?`}
+          onClose={() => {
+            if (!busy) setDeleting(null);
+          }}
+        >
+          <p>
+            Delete <strong>{deleting.name}</strong>?{" "}
+            {deleting.kind === "case"
+              ? "This removes the case, all its documents, extracted facts, saved answers, report progress and private notes."
+              : "This removes the document and its extracted facts. Saved answers, report progress and private notes for this case will be cleared so old evidence cannot be reused."}
+          </p>
+          <p>
+            Original files become inaccessible immediately. Storage cleanup runs
+            in the background. This cannot be undone.
+          </p>
+          <button
+            className="secondary"
+            disabled={busy}
+            onClick={() => setDeleting(null)}
+          >
+            Cancel
+          </button>{" "}
+          <button
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                await api(
+                  `/${deleting.kind === "case" ? "cases" : "documents"}/${deleting.id}`,
+                  { method: "DELETE" },
+                );
+                epoch.current++;
+                setPreview(null);
+                setReference(null);
+                setReply(null);
+                setCorrection(null);
+                setData(null);
+                setLoading(true);
+                setDeleting(null);
+              })
+            }
+          >
+            {busy ? "Deleting…" : `Delete ${deleting.kind}`}
+          </button>
         </Dialog>
       )}
     </>

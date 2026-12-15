@@ -1,6 +1,7 @@
 import { pool } from "./database";
 import { demo } from "./workspace";
 import { PostgresJobs, runExtractionJob } from "./jobs";
+import { PostgresCleanup } from "./deletion";
 const wakeups = new Set<() => void>();
 export function notifyWorkers() {
   for (const wake of [...wakeups]) wake();
@@ -11,7 +12,8 @@ export function startWorkers() {
   const count = Number(process.env.EXTRACTION_WORKERS || 2);
   if (!Number.isInteger(count) || count < 1 || count > 4)
     throw Error("EXTRACTION_WORKERS must be 1–4");
-  const queue = new PostgresJobs(pool);
+  const queue = new PostgresJobs(pool),
+    cleanup = new PostgresCleanup(pool);
   let stopped = false;
   const pause = (ms: number) =>
     new Promise<void>((resolve) => {
@@ -46,6 +48,14 @@ export function startWorkers() {
       const job = await queue.claim();
       if (!job) return false;
       await runExtractionJob(queue, job);
+      return true;
+    }),
+  );
+  workers.push(
+    loop(async () => {
+      const job = await cleanup.claim();
+      if (!job) return false;
+      await cleanup.process(job);
       return true;
     }),
   );

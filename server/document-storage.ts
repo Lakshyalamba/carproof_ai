@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
   S3Client,
@@ -28,8 +28,15 @@ function location(file: string) {
     throw Error("Invalid private document location");
   return { Bucket: bucket, Key: file.slice(prefix.length) };
 }
-export async function storePdf(bytes: Buffer, localPath: string) {
-  if (!remotePdfStorage()) return localPath;
+export async function storePdf(
+  bytes: Buffer,
+  localPath: string,
+  intent?: (file: string) => Promise<void>,
+) {
+  if (!remotePdfStorage()) {
+    await intent?.(localPath);
+    return localPath;
+  }
   const bucket = process.env.PDF_STORAGE_BUCKET;
   if (
     !bucket ||
@@ -43,6 +50,7 @@ export async function storePdf(bytes: Buffer, localPath: string) {
   if (bytes.length > MAX_PDF_BYTES) throw Error("PDF exceeds upload limit");
   const owner = createHash("sha256").update(workspaceOwner()).digest("hex");
   const file = `s3://${bucket}/${owner}/${randomUUID()}.pdf`;
+  await intent?.(file);
   const s3 = client();
   try {
     await s3.send(
@@ -52,6 +60,7 @@ export async function storePdf(bytes: Buffer, localPath: string) {
         ContentType: "application/pdf",
         CacheControl: "private, no-store",
       }),
+      { abortSignal: AbortSignal.timeout(30000) },
     );
     return file;
   } catch {
@@ -85,12 +94,30 @@ export async function readPdf(file: string): Promise<Buffer> {
     s3.destroy();
   }
 }
-export async function removeUncommittedPdf(file: string) {
+export async function removeUncommittedPdf(
+  file: string,
+  clientOverride?: Pick<S3Client, "send" | "destroy">,
+) {
   if (!file.startsWith("s3://")) return;
-  const s3 = client();
+  const s3 = clientOverride || client();
   try {
-    await s3.send(new DeleteObjectCommand(location(file)));
+    await s3.send(new DeleteObjectCommand(location(file)), {
+      abortSignal: AbortSignal.timeout(30000),
+    });
+  } catch (error) {
+    if ((error as Error).name !== "NoSuchKey") throw error;
   } finally {
     s3.destroy();
+  }
+}
+
+// Idempotent cleanup; only server-persisted originals reach this boundary.
+export async function removeStoredPdf(file: string) {
+  if (publicDemo) throw Error("Public synthetic originals cannot be deleted");
+  if (file.startsWith("s3://")) return removeUncommittedPdf(file);
+  try {
+    await unlink(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }

@@ -40,6 +40,7 @@ import { workspaceOwner } from "./workspace";
 import { installAuth, type SessionVerifier, type AuthProxy } from "./auth";
 import { notifyWorkers } from "./worker";
 import { addDocument, enqueueExtraction } from "./jobs";
+import { deleteOwned, deleteDocument, stageOriginal } from "./deletion";
 import { pool } from "./database";
 import { GenerationFailure } from "./generation-retry";
 import { useQuota, UsageError, type ExtractionLease } from "./usage";
@@ -330,7 +331,7 @@ export function createApp(
         kind = z
           .enum(["listing", "service", "inspection"])
           .parse(req.body.kind);
-        file = await storePdf(bytes, req.file.path);
+        file = await storePdf(bytes, req.file.path, stageOriginal);
       } catch (error) {
         await unlink(req.file.path);
         throw error;
@@ -364,6 +365,22 @@ export function createApp(
       res.status(202).json(d);
     },
   );
+  app.delete("/api/cases/:id", async (req, res) => {
+    await deleteOwned(req.params.id as string);
+    notifyWorkers();
+    res.status(202).json({
+      deleted: true,
+      cleanup: demo ? "synthetic originals preserved" : "pending",
+    });
+  });
+  app.delete("/api/documents/:id", async (req, res) => {
+    await deleteDocument(req.params.id as string);
+    notifyWorkers();
+    res.status(202).json({
+      deleted: true,
+      cleanup: demo ? "synthetic originals preserved" : "pending",
+    });
+  });
   app.get("/api/extraction-jobs", async (req, res) => {
     const ids = z
       .array(z.string().min(1).max(200))
