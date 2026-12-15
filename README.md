@@ -26,6 +26,82 @@ These checks ran against the **deployed HTTPS services**, using synthetic docume
 
 The app is a working hosted beta. Email readiness remains a launch blocker; passing upload/RAG checks does not verify email delivery. The private service runs application commit `e03283a`; repository-only evaluation/docs updates do not change the deployed application until a manual deploy. Free Render instances can cold-start after inactivity. Maintenance references are synthetic evaluation material, even when Gemini and PostgreSQL retrieval run live; they are not OEM advice.
 
+## Durable extraction, deletion and polling (local changes)
+
+Live uploads and explicit retries now commit their document and PostgreSQL job together before a worker can process them. Migration **005_jobs_and_deletion.sql** adds extraction jobs, deletion timestamps and a storage-cleanup outbox; original IDs, ownership and payloads are preserved. It was applied with checksum verification to the existing **development** Neon database. Synthetic SQL checks passed for claim/recovery, stale-token rejection, ownership filters, targeted fact updates, deletion cascades and shared originals; probe records were rolled back. Production has not been changed.
+
+```sh
+# Keep .env in demo mode; use overrides for the private development database.
+DEMO_MODE=false npm run db:migrate
+DEMO_MODE=false npm run db:verify-jobs
+DEMO_MODE=false npm start
+# Credential-free focused checks:
+node --import tsx --test server/jobs.test.ts server/deletion.test.ts server/store-concurrency.test.ts server/polling.test.ts server/generation-retry.test.ts
+npm run lint
+npm run typecheck
+npm run evaluate
+npm run build
+```
+
+The existing Node service starts workers after listening; no Redis, additional service or deployment change is required. `EXTRACTION_WORKERS=2` (1–4) controls local worker concurrency; persistent per-user extraction slots remain authoritative across processes. `EXTRACTION_JOB_ATTEMPTS=3` (1–5) sets each new job's total attempt cap. Jobs expose pending, processing, completed and failed states alongside the existing document status. Atomic case/owner/job locks and `SKIP LOCKED` prevent duplicate claims. Fixed worker leases last the existing `AI_EXTRACTION_TIMEOUT_SECONDS` plus 30 seconds; provider deadlines start at claiming, before transaction/network delays. A replacement server recovers expired processing jobs automatically. Completed, exhausted or deleted jobs cannot be claimed. Initial attempts retain their admission-day reservation; automatic attempts and crash recovery consume a new daily extraction unit. Quota exhaustion defers recovery until the next UTC reset. Worker polling backs off to 30 seconds while idle and is woken locally when work is submitted. A forced shutdown leaves a recoverable lease; an active provider request may finish remotely, but stale tokens cannot commit results or start subsequent page requests.
+
+Private users can delete a document or an open case through confirmation dialogs. The transaction hides records immediately, cancels their jobs and invalidates source access. Deleting a document also clears that case's saved answers and Buyer Report progress/notes, as the dialog explains; deleting a case removes all its related data. Original-file reads recheck visibility after fetching bytes. Existing active worker tokens cannot restore deleted data, and page/fact rows are removed transactionally. Cleanup removes tombstoned database rows after idempotent original removal; a shared original stays until no visible document references it. Already-running provider calls keep their concurrency slot until they stop or expire.
+
+A cleanup intent is saved **before** a private original is uploaded. Attaching it removes that intent in the same document/job transaction. Unattached intents become eligible after two hours, covering crashes and uncertain commit acknowledgements. Original cleanup has a leased claim and bounded backoff; after eight failures it remains `failed` for operator attention. After fixing storage configuration, an operator may requeue only failed cleanup jobs:
+
+```sql
+UPDATE storage_cleanup_jobs
+SET state='pending', attempts=0, available_at=now(), error=NULL
+WHERE state='failed';
+```
+
+The public portfolio remains immutable and starts no database workers. The credential-free local demo uses its existing synthetic extraction adapter; deletion removes its case records but retains reusable synthetic fixture files. Local demo extraction is not a PostgreSQL durability or live-provider result.
+
+Ordinary private mutations now use case row locks and targeted writes: report progress writes only its case, fact corrections update only changed facts, and extraction replaces only its document's pages/facts. The legacy bulk CLI adapter skips unchanged records and no longer takes a global workspace advisory lock. Case-scoped reads and an optional `GET /api/cases?summary=1` avoid loading all workspace facts for the dashboard. Explicit legacy claims lock selected cases and transfer queued-job ownership in the same transaction. Bulk imports/seed maintenance should run with workers stopped.
+
+Dashboard polling requests only active job IDs, stops at terminal status, pauses when hidden, backs off for deferred jobs, and serializes requests. Successful actions trigger a coalesced refresh; selected case evidence is reloaded on completion, rather than every timer tick. Buyer Reports refresh when evidence changes, after saving progress, or on returning to the tab; their four-second polling loop has been removed. Abort signals and case/session generations guard stale responses; existing session revalidation and PDF.js previews remain in place.
+
+Verification uses transactional database doubles for parallel-worker/update tests, in-process Express requests for upload/deletion ownership, and rollback-only SQL on real development Neon. Before the GitHub push, network and filesystem restrictions were lifted and the complete suite passed **86/86 tests on Node 24.24.0**, including the formerly blocked socket-based ownership, storage, Buyer Report and public-demo checks. Lint, type checking, all three credential-free demo evaluations and the production build also passed. Node 24 matches the production Docker major version; the earlier Node 26 native assertion did not occur on this supported runtime. No live Gemini calls or real-user document deletion were used. Actual browser restart behavior and a live object-storage outage remain unverified; simulated lease recovery, cleanup replay, local file deletion and development SQL checks are separate passing results.
+
+## Local grounding, recovery and usage controls
+
+These changes are local and are not a verification of the deployed build. Maintenance intervals are checked only against cited, vehicle-applicable reference excerpts; vehicle readings are checked against cited document excerpts. Unsupported or ambiguously attributed numerical claims fail grounding. The model is instructed to separate odometer history from maintenance recommendations. Socket startup failures now report the bind error code, return a nonzero exit status, and never print a listening success message.
+
+For the private development app, keep `.env` defaulting to demo and use command-level overrides:
+
+```sh
+# Apply additive migration 004 before running private AI/upload routes.
+DEMO_MODE=false npm run db:migrate
+# Existing DATABASE_URL, GEMINI_API_KEY and NEON_AUTH_* settings remain server-only.
+DEMO_MODE=false npm start
+# Credential-free checks:
+npm run test
+npm run lint
+npm run typecheck
+npm run evaluate
+npm run build
+# Focused regression checks (also avoid the tsx CLI IPC socket):
+node --import tsx --test server/reference-citations.test.ts server/startup.test.ts server/password-recovery.test.ts server/usage.test.ts server/controls-http.test.ts server/request.test.ts
+```
+
+Migration `004_usage_limits.sql` adds `app_usage_daily` and `app_extraction_leases`; it does not change existing cases, ownership or evidence. Migration 004 was applied to the existing development Neon database (`carproof-ai`, development branch) with its checksum recorded. A counter/lease SQL probe passed and its rows were rolled back. The production schema and Auth settings were not changed. The existing workspace Docker startup already applies versioned migrations. No deployment configuration change is required.
+
+| Server variable | Default | Meaning |
+| --- | --- | --- |
+| `AI_UPLOADS_PER_DAY` | 10 | Accepted upload attempts per verified user |
+| `AI_EXTRACTIONS_PER_DAY` | 20 | Initial extraction plus explicit retry attempts |
+| `AI_QUESTIONS_PER_DAY` | 30 | Questions and direct maintenance searches combined |
+| `AI_CONCURRENT_EXTRACTIONS` | 2 | Upload/extraction reservations per user, across server processes |
+| `AI_EXTRACTION_TIMEOUT_SECONDS` | 600 | Whole extraction provider deadline; 30–3600 seconds |
+
+Daily counters persist in PostgreSQL and reset at 00:00 UTC. Zero disables an operation; invalid settings fail closed. Reservations are atomic under a per-user transaction lock. An accepted attempt consumes quota even if the PDF, provider or connection subsequently fails; internal Gemini retries do not consume another extraction/question. Durable job recovery or automatic attempts consume a new extraction unit. Uploads reserve capacity before accepting a file. Rejected quota requests consume no additional counters. Active duplicate document retries are rejected. Slots are released on completion or a rejected upload, and expire after the extraction deadline plus a 30-second grace period following a crash. The same deadline bounds Gemini and optional external OCR calls across pages. Live durable jobs recover automatically; **Retry extraction** is available after a failed job. The local synthetic adapter retains **Retry stalled extraction**. Daily/concurrency denials use HTTP 429 and `Retry-After`, displayed by the existing frontend error UI. If quota storage is unavailable, live work fails closed with 503. Synthetic local/public demos require neither quota tables nor credentials.
+
+**Password recovery:** choose **Forgot password?** on sign-in, request an email link or code, and set/confirm a new password. Links return to `/?auth=reset-password&token=…`; invalid/expired links or codes offer a new request. Tokens are removed from the address bar, kept only in component memory, and never returned in API JSON. Reloading after the token has been removed requires reopening the original email link. The server controls the callback origin using `AUTH_ALLOWED_ORIGINS`; configure that exact origin in Neon Auth's trusted origins (and allow localhost only on development). Request responses deliberately do not confirm account existence or delivery, including SMTP failures. Local auth rate limiting remains enabled.
+
+**Email setup still needed:** the checked development and production branches use Neon's shared sender, with no custom SMTP configured. To verify real delivery, configure the branch's Neon Auth email provider as **standard/custom SMTP**, with `host`, `port`, `username`, `password`, `sender_email` and `sender_name` from your mail provider, plus its required sender/domain verification. These are Neon Auth settings, not new application environment variables. A real test inbox and an authorized test account are needed to receive the message; reserved-domain synthetic accounts cannot verify delivery. After setup, request a reset, follow the email, change the password, confirm old-password rejection/new-password sign-in, and check invalid/expired/reused tokens. Both branches currently have `revoke_sessions_on_password_reset=false`; enable this Neon Auth setting if password recovery must terminate existing sessions. No production Auth settings were changed here. Delivery and real-session password changes remain unverified until that flow runs.
+
+The focused suite uses stubbed Auth responses and transactional quota doubles, including parallel reservations, owner isolation, rollback, rollover and stale leases. The quota SQL was also validated using temporary tables on the connected Neon development database, followed by a rolled-back probe against the migrated development tables. During the earlier restricted run, local listening sockets were denied (`EPERM`). The later complete Node 24 verification above supersedes that automated-test blocker. The final focused regression run passed 49 tests; lint, type checking, the three demo evaluations and one production build passed. The full test attempt passed 63 of 68 tests: four existing tests were denied local sockets, and the portfolio test reproducibly aborted on a Node 26.5.0 native `execution_async_id` assertion. The existing production Docker runtime remains Node 24; no deployment/runtime settings were changed. A stubbed in-process Express suite checks recovery and quota middleware without opening a port. No live Gemini evaluation is needed for these control changes; the existing credential-free agent regressions cover Petrol/Diesel answers.
+
 ## Start the credential-free demo
 
 Node 22+ is recommended. Run from this directory:

@@ -23,7 +23,8 @@
     "evaluate:auth": "tsx scripts/evaluate-auth.ts",
     "build:portfolio": "npm run build && tsx scripts/prepare-portfolio.ts",
     "preview:portfolio": "cd release/portfolio && PUBLIC_DEMO=true DEMO_MODE=true HOST=127.0.0.1 npm start",
-    "evaluate:portfolio": "tsx scripts/evaluate-portfolio.ts"
+    "evaluate:portfolio": "tsx scripts/evaluate-portfolio.ts",
+    "db:verify-jobs": "tsx scripts/verify-jobs.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1188.0",
