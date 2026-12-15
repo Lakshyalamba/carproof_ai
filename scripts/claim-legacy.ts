@@ -17,9 +17,6 @@ try {
   const client = await requireDatabase().connect();
   try {
     await client.query("BEGIN");
-    await client.query(
-      "SELECT pg_advisory_xact_lock(hashtext('carproof-case-store'))",
-    );
     const user = await client.query(
       'SELECT id,email,"emailVerified" FROM neon_auth."user" WHERE id=$1',
       [value("--user-id")],
@@ -36,7 +33,7 @@ try {
         "This command only claims legacy owners, not another user workspace.",
       );
     const found = await client.query(
-      "SELECT id FROM app_cases WHERE id=ANY($1::text[]) AND owner_id=$2",
+      "SELECT id FROM app_cases WHERE id=ANY($1::text[]) AND owner_id=$2 AND deleted_at IS NULL ORDER BY id FOR UPDATE",
       [ids, value("--from-owner")],
     );
     if (found.rows.length !== new Set(ids).size)
@@ -47,6 +44,10 @@ try {
       await client.query(
         "UPDATE app_cases SET owner_id=$2,payload=jsonb_set(payload,'{ownerId}',to_jsonb($2::text),true) WHERE id=ANY($1::text[]) AND owner_id=$3",
         [ids, `user:${user.rows[0].id}`, value("--from-owner")],
+      );
+      await client.query(
+        "UPDATE extraction_jobs SET owner_id=$2 WHERE case_id=ANY($1::text[])",
+        [ids, `user:${user.rows[0].id}`],
       );
       await client.query("COMMIT");
       console.log(

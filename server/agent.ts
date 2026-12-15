@@ -374,7 +374,7 @@ const adapters: AgentAdapters = {
   mode: demo ? "demo" : "live",
   blockers: configurationBlockers,
   evidence: async (c) => {
-    const s = await read();
+    const s = await read(c.id);
     const documents = s.documents.filter((d) => d.caseId === c.id);
     return { documents, findings: findings(documents) };
   },

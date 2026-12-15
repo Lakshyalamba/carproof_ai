@@ -30,6 +30,13 @@ export type Doc = {
   kind: string;
   status: string;
   error?: string;
+  job?: {
+    state: "pending" | "processing" | "completed" | "failed";
+    attempts: number;
+    maxAttempts: number;
+    retryAt?: string;
+    error?: string;
+  };
   facts: Fact[];
   file: string;
 };
