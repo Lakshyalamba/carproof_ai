@@ -1,0 +1,61 @@
+name: Release verification
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DEMO_MODE: "true"
+      PUBLIC_DEMO: "false"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Type check
+        run: npm run typecheck
+      - name: Automated tests
+        run: npm test
+      - name: Evaluate seeded demo
+        run: |
+          npm run seed
+          npm run evaluate
+      - name: Evaluate demo RAG
+        run: npm run evaluate:rag -- --demo
+      - name: Evaluate demo scans
+        run: npm run evaluate:scans -- --demo
+      - name: Build production frontend and portfolio
+        run: npm run build:portfolio
+      - name: Evaluate read-only portfolio
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/carproof-portfolio.log"
+          (
+            cd release/portfolio
+            export PUBLIC_DEMO=true HOST=127.0.0.1 PORT=3005
+            exec node --import tsx server/index.ts
+          ) >"$log" 2>&1 &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true; cat "$log"' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:3005/api/session >/dev/null; then
+              npm run evaluate:portfolio
+              exit
+            fi
+            kill -0 "$preview_pid"
+            sleep 1
+          done
+          exit 1

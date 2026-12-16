@@ -8,7 +8,12 @@ import {
   vectorQuery,
   type RetrievalAdapters,
 } from "./retrieval";
-import { embeddingDimensions } from "./config";
+import {
+  embeddingDimensions,
+  maintenanceDataset,
+  maintenancePilotDataset,
+} from "./config";
+import { pilotReferences, pilotSource } from "../scripts/maintenance-pilot";
 import type { Case } from "./domain";
 const c: Case = {
   id: "scope",
@@ -51,6 +56,7 @@ test("SQL query prefilters make, model, year, variant, dataset and embedding con
   assert.match(query.text, /year_from <= \$4 AND year_to >= \$4/);
   assert.match(query.text, /variant=\$5/);
   assert.match(query.text, /embedding <=> \$8::vector/);
+  assert.equal(query.values[0], maintenanceDataset);
   assert.deepEqual(query.values.slice(1, 5), [
     c.make,
     c.model,
@@ -61,6 +67,64 @@ test("SQL query prefilters make, model, year, variant, dataset and embedding con
   const sql = await readFile("migrations/002_maintenance_vectors.sql", "utf8");
   assert.match(sql, /vector\(768\)/);
   assert.equal(embeddingDimensions, 768);
+});
+test("the pilot uses its own dataset for variant discovery and vector lookup", async () => {
+  const pilotCase = {
+    ...c,
+    make: pilotSource.make,
+    model: pilotSource.model,
+    year: pilotSource.yearFrom,
+    variant: pilotSource.variant,
+  };
+  let vectorReads = 0;
+  const adapters = live({
+    variants: async (filter) => {
+      assert.equal(filter.dataset, maintenancePilotDataset);
+      assert.equal(filter.variant, undefined);
+      return [pilotSource.variant];
+    },
+    aggregate: async (query) => {
+      vectorReads++;
+      assert.equal(query.values[0], maintenancePilotDataset);
+      assert.equal(query.values[4], pilotSource.variant);
+      return pilotReferences;
+    },
+  });
+  const ask = (variant: string) =>
+    retrieve(
+      { ...pilotCase, variant },
+      "grease cup interval",
+      adapters,
+      maintenancePilotDataset,
+    );
+  const match = await ask(pilotSource.variant);
+  assert.equal(match.state, "matched");
+  assert.deepEqual(match.passages, pilotReferences);
+  assert.ok(match.queryEmbedded && match.postgresQueried);
+
+  const wrong = await ask("Sedan");
+  assert.equal(wrong.state, "unavailable");
+  assert.deepEqual(wrong.passages, []);
+  assert.equal(wrong.queryEmbedded, false);
+
+  const missing = await ask("");
+  assert.equal(missing.state, "ambiguous_variant");
+  assert.deepEqual(missing.variants, [pilotSource.variant]);
+  assert.deepEqual(missing.passages, []);
+  assert.equal(missing.queryEmbedded, false);
+  assert.equal(vectorReads, 1);
+
+  const blocked = await retrieve(
+    pilotCase,
+    "grease cup interval",
+    {
+      ...adapters,
+      mode: "demo",
+    },
+    maintenancePilotDataset,
+  );
+  assert.equal(blocked.state, "configuration_missing");
+  assert.deepEqual(blocked.passages, []);
 });
 test("wrong variant from a vector provider is rejected, not silently shown", async () => {
   const r = await retrieve(

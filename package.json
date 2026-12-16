@@ -13,6 +13,7 @@
     "ingest": "tsx scripts/ingest.ts",
     "start": "tsx server/index.ts",
     "evaluate:rag": "tsx scripts/evaluate-rag.ts",
+    "evaluate:rag:pilot": "tsx scripts/evaluate-rag-pilot.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:import": "tsx scripts/import-data.ts",
     "db:verify": "tsx scripts/verify-db.ts",

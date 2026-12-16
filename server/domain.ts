@@ -136,6 +136,10 @@ export const ReferenceSchema = z.object({
   variant: z.string(),
   title: z.string(),
   section: z.string(),
+  sourceUrl: z.url({ protocol: /^https$/ }).optional(),
+  edition: z.string().min(1).optional(),
+  market: z.string().min(1).optional(),
+  page: z.number().int().positive().optional(),
   text: z.string(),
 });
 export type Reference = z.infer<typeof ReferenceSchema>;

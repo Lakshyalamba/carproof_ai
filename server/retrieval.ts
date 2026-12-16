@@ -14,6 +14,9 @@ import {
   configurationBlockers,
   embeddingModel,
   embeddingDimensions,
+  maintenanceDataset,
+  maintenancePilotDataset,
+  type MaintenanceDataset,
 } from "./config";
 
 export type RetrievalState =
@@ -48,6 +51,7 @@ export async function retrieve(
   c: Case,
   query: string,
   a: RetrievalAdapters,
+  dataset: MaintenanceDataset = maintenanceDataset,
 ): Promise<Retrieval> {
   const result: Retrieval = {
     state: "unavailable",
@@ -60,13 +64,19 @@ export async function retrieve(
     embeddingDimensions,
     table: "carproof_eval.maintenance_passages",
     sourceIds: [],
-    filter: vehicleFilter(c),
+    filter: vehicleFilter(c, true, dataset),
   };
-  if (a.mode === "live" && a.blockers().length)
+  const blockers =
+    a.mode === "live"
+      ? a.blockers()
+      : dataset === maintenancePilotDataset
+        ? ["DEMO_MODE=false"]
+        : [];
+  if (blockers.length)
     return {
       ...result,
       state: "configuration_missing",
-      message: `Configure locally: ${a.blockers().join(", ")}. No demo fallback was used.`,
+      message: `Configure locally: ${blockers.join(", ")}. No demo fallback was used.`,
     };
   try {
     if (a.mode === "demo") {
@@ -85,7 +95,9 @@ export async function retrieve(
         };
       result.passages = refs.filter((r) => matches(r, c));
     } else {
-      result.variants = (await a.variants(vehicleFilter(c, false))).sort();
+      result.variants = (
+        await a.variants(vehicleFilter(c, false, dataset))
+      ).sort();
       if (!c.variant.trim())
         return {
           ...result,
@@ -102,10 +114,15 @@ export async function retrieve(
         throw Error("Embedding dimension mismatch");
       result.postgresQueried = true;
       result.passages = ReferenceSchema.array().parse(
-        await a.aggregate(vectorQuery(c, vector)),
+        await a.aggregate(vectorQuery(c, vector, dataset)),
       );
       if (result.passages.some((r) => !matches(r, c)))
         throw Error("PostgreSQL returned an out-of-scope reference");
+      if (
+        dataset === maintenancePilotDataset &&
+        result.passages.some((r) => r.synthetic)
+      )
+        throw Error("PostgreSQL returned a synthetic reference for the pilot");
     }
     result.sourceIds = [...new Set(result.passages.map((r) => r.sourceId))];
     result.state = result.passages.length ? "matched" : "unavailable";
@@ -127,13 +144,18 @@ export async function loadReferences() {
     JSON.parse(await readFile("data/reference.json", "utf8")),
   );
 }
-export function search(c: Case, query: string) {
-  return retrieve(c, query, {
-    mode: demo ? "demo" : "live",
-    blockers: configurationBlockers,
-    fixtures: loadReferences,
-    variants,
-    embed,
-    aggregate: nearest,
-  });
+export function search(c: Case, query: string, dataset?: MaintenanceDataset) {
+  return retrieve(
+    c,
+    query,
+    {
+      mode: demo ? "demo" : "live",
+      blockers: configurationBlockers,
+      fixtures: loadReferences,
+      variants,
+      embed,
+      aggregate: nearest,
+    },
+    dataset,
+  );
 }
