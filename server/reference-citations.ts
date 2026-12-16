@@ -112,9 +112,15 @@ export function validateGrounding(
   // numerical clause conservatively; ambiguous claims fail closed. This is a
   // provenance check, not a general natural-language entailment proof.
   const quantityPattern =
-    /\b(\d[\d,]*(?:\.\d+)?)\s*(km|kilomet(?:er|re)s?|months?|years?)\b/gi;
+    /\b(\d[\d,]*(?:\.\d+)?)\s*-?\s*(km|kilomet(?:er|re)s?|mi|miles?|months?|years?)\b/gi;
+  const distance = /^(?:k|mi)/i;
+  const unit = (value: string) => {
+    if (/^k/i.test(value)) return "km";
+    if (/^mi/i.test(value)) return "mile";
+    return value.toLowerCase().replace(/s$/, "");
+  };
   const key = (m: RegExpMatchArray) =>
-    `${Number(m[1].replaceAll(",", ""))}:${/^k/i.test(m[2]) ? "km" : /^year/i.test(m[2]) ? "year" : "month"}`;
+    `${Number(m[1].replaceAll(",", ""))}:${unit(m[2])}`;
   const quantities = (text: string) =>
     [...text.matchAll(quantityPattern)].map(key);
   const maintenanceNumbers = new Set(
@@ -130,7 +136,7 @@ export function validateGrounding(
       const before = clause.slice(0, m.index);
       const after = clause.slice(m.index! + m[0].length);
       const interval =
-        /\b(?:every|each|per|interval|schedule|recommended|recommend|recommendation|due|replace|replacement|change|inspect|inspection|renew|routine|around)\b/i.test(
+        /\b(?:every|each|per|interval|schedule|recommended|recommend|recommendation|due|replace|replacement|change|inspect|inspection|renew|routine|around|lubricate|grease|repeat|repeated)\b/i.test(
           before,
         ) || /^\s*(?:service\s+)?intervals?\b/i.test(after);
       const vehicle =
@@ -144,7 +150,7 @@ export function validateGrounding(
       // Explicit recommendations cannot borrow a number from a vehicle document,
       // even if that document is mentioned in the same clause.
       const supported =
-        interval || !/^k/i.test(m[2])
+        interval || !distance.test(m[2])
           ? maintenanceNumbers
           : vehicle || !maintenance
             ? documentNumbers

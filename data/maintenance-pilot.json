@@ -1,0 +1,32 @@
+{
+  "source": {
+    "sourceId": "ford-1919-owners-manual",
+    "title": "Ford Manual for Owners and Operators of Ford Cars and Trucks",
+    "sourceUrl": "https://www.gutenberg.org/cache/epub/46206/pg46206-images.html#Page_51",
+    "edition": "1919 Ford Motor Company edition",
+    "market": "United States",
+    "make": "Ford",
+    "model": "Model T",
+    "yearFrom": 1919,
+    "yearTo": 1919,
+    "variant": "One-Ton Truck (Model TT)",
+    "page": 51,
+    "section": "The Ford Model T One Ton Truck, Answer No. 116"
+  },
+  "rights": {
+    "status": "Public domain in the United States",
+    "url": "https://www.gutenberg.org/ebooks/46206"
+  },
+  "passages": [
+    {
+      "passageId": "ford-1919-owners-manual:116-bearing-cups",
+      "serviceItem": "Grease cups on the rear axle outer roller bearings",
+      "text": "These cups should be kept filled with a good grade of grease and given a full turn every 100 miles."
+    },
+    {
+      "passageId": "ford-1919-owners-manual:116-differential-oil",
+      "serviceItem": "Repeat the initial differential oil change",
+      "text": "at approximately 1000 miles"
+    }
+  ]
+}

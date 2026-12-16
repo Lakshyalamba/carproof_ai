@@ -26,6 +26,24 @@ These checks ran against the **deployed HTTPS services**, using synthetic docume
 
 The app is a working hosted beta. Email readiness remains a launch blocker; passing upload/RAG checks does not verify email delivery. The private service runs application commit `e03283a`; repository-only evaluation/docs updates do not change the deployed application until a manual deploy. Free Render instances can cold-start after inactivity. Maintenance references are synthetic evaluation material, even when Gemini and PostgreSQL retrieval run live; they are not OEM advice.
 
+## Release verification
+
+The [pull request workflow](.github/workflows/release-verification.yml) uses Node 24, matching both Docker images, and installs the locked dependencies with `npm ci`. It runs lint, type checking, the full test suite, and the seeded, RAG, scan and read-only portfolio demo evaluations. `npm run build:portfolio` runs the production `npm run build` once and packages the synthetic fixtures for the portfolio check. The socket-based tests and HTTP evaluations use local listeners. The workflow requires no Gemini, Neon, S3 or SMTP credentials.
+
+Local verification passed on Node 24.24.0 in a temporary checkout without provider credentials. `npm ci`, lint, type checking, all 88 automated tests, the seeded demo (3 cases), demo RAG (4 cases), demo scans (4 cases), the production build and the read-only portfolio evaluation passed. The previously blocked loopback tests for auth isolation, Buyer Reports, the S3 stub and the public demo ran and passed. The packaged portfolio contained only synthetic reference data.
+
+The opt-in [Ford Model TT pilot](data/maintenance-pilot.json) uses two passages from Ford's 1919 U.S. manual. With development Gemini and Neon credentials configured, run `DEMO_MODE=false npm run ingest -- --pilot`, then `DEMO_MODE=false npm run evaluate:rag:pilot`. The evaluator selects the dedicated pilot dataset and checks the matching, wrong and missing variant cases.
+
+### Staging smoke check
+
+1. Sign in to the private staging URL with a staging test account and create a disposable case.
+2. Generate the synthetic fixtures with `npm run fixtures:scans`. In **Documents**, upload `uploads/scan-fixtures/readable-scan.pdf` as a service invoice.
+3. Wait for extraction to finish. Confirm the document becomes **Ready to review** and shows an odometer reading of 58,000 km.
+4. Open the reading's PDF evidence. Confirm page 1 renders the original scan and visibly shows the same reading. Keep the original-file URL for the deletion check.
+5. Confirm **Delete case**, refresh, and verify the case is gone. Open the original-file URL again in the same signed-in session and expect HTTP 404.
+
+Open verification items are SMTP delivery to a real test inbox and recovery after a real S3 outage. The staging smoke check is pending.
+
 ## Durable extraction, deletion and polling (local changes)
 
 Live uploads and explicit retries now commit their document and PostgreSQL job together before a worker can process them. Migration **005_jobs_and_deletion.sql** adds extraction jobs, deletion timestamps and a storage-cleanup outbox; original IDs, ownership and payloads are preserved. It was applied with checksum verification to the existing **development** Neon database. Synthetic SQL checks passed for claim/recovery, stale-token rejection, ownership filters, targeted fact updates, deletion cascades and shared originals; probe records were rolled back. Production has not been changed.
