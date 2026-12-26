@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { Reference, Case, Citation } from "./domain";
+import type { Reference, Case, Citation, Doc } from "./domain";
 import { matches } from "./domain";
 export const AnswerSchema = z.object({
   text: z.string().min(1),
@@ -86,6 +86,7 @@ export function validateGrounding(
   allowed: Reference[],
   evidence: Citation[],
   maintenance: boolean,
+  documents?: Doc[],
 ) {
   for (const ct of result.citations)
     if (
@@ -112,7 +113,7 @@ export function validateGrounding(
   // numerical clause conservatively; ambiguous claims fail closed. This is a
   // provenance check, not a general natural-language entailment proof.
   const quantityPattern =
-    /\b(\d[\d,]*(?:\.\d+)?)\s*-?\s*(km|kilomet(?:er|re)s?|mi|miles?|months?|years?)\b/gi;
+    /\b((?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d[\d,]*)(?:\.\d+)?)\s*-?\s*(km|kilomet(?:er|re)s?|mi|miles?|months?|years?)\b/gi;
   const distance = /^(?:k|mi)/i;
   const unit = (value: string) => {
     if (/^k/i.test(value)) return "km";
@@ -120,15 +121,42 @@ export function validateGrounding(
     return value.toLowerCase().replace(/s$/, "");
   };
   const key = (m: RegExpMatchArray) =>
-    `${Number(m[1].replaceAll(",", ""))}:${unit(m[2])}`;
+    `${Number(m[1].replace(/[, \u00a0\u202f]/g, ""))}:${unit(m[2])}`;
   const quantities = (text: string) =>
     [...text.matchAll(quantityPattern)].map(key);
   const maintenanceNumbers = new Set(
     references.flatMap((r) => quantities(r.excerpt)),
   );
   const documentNumbers = new Set(
-    result.citations.flatMap((r) => quantities(r.excerpt)),
+    documents
+      ? documents.flatMap((document) =>
+          document.facts.flatMap((fact) =>
+            fact.km !== null &&
+            result.citations.some(
+              (citation) =>
+                citation.documentId === document.id &&
+                citation.page === fact.page &&
+                citation.excerpt === fact.excerpt,
+            )
+              ? [`${fact.km}:km`]
+              : [],
+          ),
+        )
+      : result.citations.flatMap((r) => quantities(r.excerpt)),
   );
+  // A bare number in an explicit odometer assertion has no attributable unit.
+  const labeledClaim =
+    /\b(?:odometer(?: reading)?|mileage)\s*(?:(?:is|was|reads?|shows?|of|at)\s+|[:=]\s*)?(?=\d)/gi;
+  const labeledQuantity = new RegExp(quantityPattern.source, "iy");
+  if (
+    documents &&
+    [...result.text.matchAll(labeledClaim)].some((label) => {
+      labeledQuantity.lastIndex = label.index + label[0].length;
+      const quantity = labeledQuantity.exec(result.text);
+      return !quantity || !distance.test(quantity[2]);
+    })
+  )
+    throw Error("Answer contains an unsupported interval or reading");
   for (const clause of result.text.split(
     /(?:[;!?\n]|\.(?!\d)|\b(?:whereas|while|but)\b)/i,
   )) {
@@ -163,5 +191,6 @@ export function validateGrounding(
 }
 
 export function invalidateCaseReferences(caseId: string) {
-  for(const [id,request] of sources) if(request.caseId===caseId) sources.delete(id);
+  for (const [id, request] of sources)
+    if (request.caseId === caseId) sources.delete(id);
 }

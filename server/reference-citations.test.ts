@@ -172,3 +172,57 @@ test("uncited maintenance numbers and non-applicable variants remain rejected", 
     /Invalid maintenance/,
   );
 });
+
+test("the agent grounding boundary cannot revive a reading from a rejected fact's excerpt", () => {
+  const [citation] = evidence;
+  const document = {
+    id: citation.documentId,
+    caseId: vehicle.id,
+    name: "invoice.pdf",
+    kind: "service",
+    status: "review",
+    file: "synthetic",
+    facts: [
+      {
+        ...citation,
+        date: "2025-06-14",
+        identity: "MH02AB1234",
+        km: null as number | null,
+        items: [],
+        notes: [],
+      },
+    ],
+  };
+  const validate = () =>
+    validateGrounding(
+      {
+        text: "The odometer shows 58 000 km.",
+        citations: evidence,
+        references: [],
+      },
+      vehicle,
+      [],
+      evidence,
+      false,
+      [document],
+    );
+  assert.throws(validate, /unsupported interval or reading/);
+  document.facts[0].km = 58000;
+  assert.doesNotThrow(validate);
+  assert.throws(
+    () =>
+      validateGrounding(
+        {
+          text: "The odometer reads 58,000.",
+          citations: evidence,
+          references: [],
+        },
+        vehicle,
+        [],
+        evidence,
+        false,
+        [document],
+      ),
+    /unsupported interval or reading/,
+  );
+});

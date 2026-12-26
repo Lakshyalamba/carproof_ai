@@ -466,7 +466,10 @@ export function createApp(
     res.json({ status: "processing" });
   });
   app.patch("/api/documents/:id/facts/:index", async (req, res) => {
-    const fact = FactSchema.parse(req.body);
+    const fact = FactSchema.omit({
+      mileageProvenance: true,
+      corrected: true,
+    }).parse(req.body);
     await updateDocument(req.params.id as string, (d) => {
       if (d.status === "processing")
         throw Object.assign(
@@ -484,6 +487,14 @@ export function createApp(
         extractionMethod: old.extractionMethod,
         reviewReasons: old.reviewReasons,
         corrected: true,
+        mileageProvenance:
+          fact.km === null
+            ? undefined
+            : fact.km !== old.km ||
+                fact.date !== old.date ||
+                !old.mileageProvenance
+              ? "buyer"
+              : old.mileageProvenance,
       });
       if (d.status === "ready" || d.status === "review")
         d.status = d.facts.some((f) => f.reviewReasons?.length)

@@ -11,6 +11,9 @@ export const FactSchema = z.object({
   page: z.number().int().positive(),
   excerpt: z.string().min(1),
   corrected: z.boolean().optional(),
+  mileageProvenance: z
+    .enum(["source-text", "transcription", "synthetic", "buyer"])
+    .optional(),
   extractionMethod: z
     .enum([
       "gemini-text",

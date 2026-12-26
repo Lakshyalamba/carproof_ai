@@ -7,6 +7,7 @@ import { pool } from "./database";
 import { caseOwner } from "./config";
 import { requireOwnedCase, evidenceVersion } from "./buyer-report";
 import { demo, workspaceOwner } from "./workspace";
+import { reviewLegacyMileage } from "./mileage";
 export { demo } from "./workspace";
 // Demo is always local, even when development database credentials are present.
 export type Store = {
@@ -19,6 +20,7 @@ async function readSql(
   owner: string,
   caseId?: string,
   summary = false,
+  projectMileage = true,
 ): Promise<Store> {
   const cases = await client.query(
     `SELECT owner_id,${summary ? "payload - 'buyerReport' AS payload" : "payload"} FROM app_cases WHERE owner_id=$1 AND deleted_at IS NULL ${caseId ? "AND id=$2" : ""} ORDER BY id`,
@@ -36,13 +38,16 @@ async function readSql(
       );
   return {
     cases: cases.rows.map((r) => ({ ...r.payload, ownerId: r.owner_id })),
-    documents: docs.rows.map((r) => ({
-      ...r.payload,
-      ...(r.job ? { job: r.job } : {}),
-      facts: facts.rows
-        .filter((f) => f.document_id === r.payload.id)
-        .map((f) => f.fact),
-    })),
+    documents: docs.rows.map((r) => {
+      const document: Doc = {
+        ...r.payload,
+        ...(r.job ? { job: r.job } : {}),
+        facts: facts.rows
+          .filter((f) => f.document_id === r.payload.id)
+          .map((f) => f.fact),
+      };
+      return projectMileage ? reviewLegacyMileage(document) : document;
+    }),
   };
 }
 export async function read(caseId?: string, summary = false): Promise<Store> {
@@ -158,7 +163,7 @@ export function mutate(fn: (s: Store) => void) {
           "SELECT id FROM app_cases WHERE owner_id=$1 AND deleted_at IS NULL ORDER BY id FOR UPDATE",
           [owner],
         );
-        const s = await readSql(client, owner);
+        const s = await readSql(client, owner, undefined, false, false);
         const previous = structuredClone(s);
         fn(s);
         if (s.cases.some((c) => c.ownerId !== owner))
@@ -321,7 +326,8 @@ async function readDocumentSql(
 }
 export async function readDocument(id: string): Promise<Doc | undefined> {
   if (demo) return (await read()).documents.find((d) => d.id === id);
-  return readDocumentSql(pool!, id, workspaceOwner());
+  const document = await readDocumentSql(pool!, id, workspaceOwner());
+  return document && reviewLegacyMileage(document);
 }
 export async function updateDocument(id: string, fn: (d: Doc) => void) {
   if (demo)

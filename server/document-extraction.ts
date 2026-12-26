@@ -13,6 +13,7 @@ import {
   transientStatus,
 } from "./generation-retry";
 import { demo } from "./store";
+import { citedMileage, validateExtractedMileage } from "./mileage";
 export type PdfPage = { page: number; text: string; scan: boolean };
 export const MAX_PDF_PAGES = 50;
 export function needsScan(text: string) {
@@ -48,6 +49,7 @@ export const ScanResultSchema = z.object({
       page: true,
       excerpt: true,
       corrected: true,
+      mileageProvenance: true,
       reviewReasons: true,
       extractionMethod: true,
     }).extend({
@@ -64,6 +66,7 @@ const textResultSchema = z.object({
   facts: z.array(
     FactSchema.omit({
       corrected: true,
+      mileageProvenance: true,
       reviewReasons: true,
       extractionMethod: true,
     }),
@@ -84,6 +87,7 @@ export function normalizeFact(input: Fact): Fact {
   }
   if (fact.km !== null && (!Number.isInteger(fact.km) || fact.km > 2000000)) {
     fact.km = null;
+    delete fact.mileageProvenance;
     reasons.push("Odometer reading could not be validated.");
   }
   if (fact.identity) {
@@ -160,13 +164,6 @@ export function scanFacts(result: unknown, page: number): Fact[] {
         "gemini-vision",
         "No legible transcription was available.",
       );
-    const numbers = transcript.replace(/[,\s]/g, "");
-    if (fields.km !== null && !numbers.includes(String(fields.km))) {
-      fields.km = null;
-      reviewReasons.push(
-        "Odometer reading is not supported by the visible transcription.",
-      );
-    }
     if (
       fields.identity &&
       !transcript
@@ -181,33 +178,44 @@ export function scanFacts(result: unknown, page: number): Fact[] {
     }
     // The complete page transcription is the supporting excerpt. Do not ask the model
     // to duplicate it in a second field, which can produce inconsistent quotations.
-    return normalizeFact({
-      ...fields,
-      excerpt: transcript,
-      page,
-      extractionMethod: "gemini-vision",
-      reviewReasons,
-    });
+    return normalizeFact(
+      validateExtractedMileage(
+        {
+          ...fields,
+          excerpt: transcript,
+          page,
+          extractionMethod: "gemini-vision",
+          reviewReasons,
+        },
+        "transcription",
+      ),
+    );
   });
 }
 function demoText(p: PdfPage): Fact {
-  return normalizeFact({
-    date: p.text.match(/\d{4}-\d{2}-\d{2}/)?.[0] || null,
-    km: p.text.match(/([\d,]+)\s*km/i)
-      ? Number(p.text.match(/([\d,]+)\s*km/i)![1].replaceAll(",", ""))
-      : null,
-    identity: p.text.match(/Registration:\s*([A-Z0-9]+)/i)?.[1] || null,
-    items:
-      p.text
-        .match(/Work:\s*(.*?)(?:Notes:|$)/i)?.[1]
-        ?.split(";")
-        .map((x) => x.trim())
-        .filter(Boolean) || [],
-    notes: [],
-    page: p.page,
-    excerpt: p.text.slice(0, 1500),
-    extractionMethod: "demo-text",
-  });
+  const date = p.text.match(/\d{4}-\d{2}-\d{2}/)?.[0] || null;
+  const excerpt = p.text.slice(0, 1500);
+  return normalizeFact(
+    validateExtractedMileage(
+      {
+        date,
+        km: citedMileage(excerpt, date, p.text),
+        identity: p.text.match(/Registration:\s*([A-Z0-9]+)/i)?.[1] || null,
+        items:
+          p.text
+            .match(/Work:\s*(.*?)(?:Notes:|$)/i)?.[1]
+            ?.split(";")
+            .map((x) => x.trim())
+            .filter(Boolean) || [],
+        notes: [],
+        page: p.page,
+        excerpt,
+        extractionMethod: "demo-text",
+      },
+      "synthetic",
+      p.text,
+    ),
+  );
 }
 export interface ExtractionAdapters {
   mode: "demo" | "live";
@@ -299,7 +307,15 @@ export async function extractPdfBytes(
         const p = textPages.find((p) => p.page === f.page);
         if (!p || !p.text.includes(f.excerpt))
           throw Error("Text source citation validation failed");
-        facts.push(normalizeFact({ ...f, extractionMethod: "gemini-text" }));
+        facts.push(
+          normalizeFact(
+            validateExtractedMileage(
+              { ...f, extractionMethod: "gemini-text" },
+              "source-text",
+              p.text,
+            ),
+          ),
+        );
       }
       for (const p of textPages)
         if (!facts.some((f) => f.page === p.page))
@@ -321,11 +337,16 @@ export async function extractPdfBytes(
       const expected = fixture?.[String(p.page)];
       facts.push(
         ...(expected?.map((f) =>
-          normalizeFact({
-            ...f,
-            page: p.page,
-            extractionMethod: "demo-fixture",
-          }),
+          normalizeFact(
+            validateExtractedMileage(
+              {
+                ...f,
+                page: p.page,
+                extractionMethod: "demo-fixture",
+              },
+              "synthetic",
+            ),
+          ),
         ) || [
           unknown(
             p.page,
@@ -375,11 +396,17 @@ export async function extractPdfBytes(
         if (f.page !== p.page || !text.includes(f.excerpt))
           throw Error("OCR source citation validation failed");
         facts.push(
-          normalizeFact({
-            ...f,
-            page: p.page,
-            extractionMethod: "external-ocr",
-          }),
+          normalizeFact(
+            validateExtractedMileage(
+              {
+                ...f,
+                page: p.page,
+                extractionMethod: "external-ocr",
+              },
+              "transcription",
+              text,
+            ),
+          ),
         );
       }
       continue;

@@ -1058,8 +1058,15 @@ function App({
                                         ? "Synthetic fixture extraction"
                                         : f.extractionMethod === "gemini-vision"
                                           ? "Scanned page · AI transcription"
-                                          : "Extracted from original PDF"}
-                                      {f.corrected ? " · Buyer corrected" : ""}
+                                          : f.extractionMethod ===
+                                              "external-ocr"
+                                            ? "Scanned page · OCR transcription"
+                                            : "Extracted from original PDF"}
+                                      {f.mileageProvenance === "buyer"
+                                        ? " · Mileage entered by buyer"
+                                        : f.corrected
+                                          ? " · Buyer corrected"
+                                          : ""}
                                     </small>
                                     {f.reviewReasons?.length ? (
                                       <p className="reviewstatus">

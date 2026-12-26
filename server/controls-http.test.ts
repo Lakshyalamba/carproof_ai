@@ -175,3 +175,83 @@ test("private HTTP routes enforce usage before upload, extraction retry, questio
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test("an owned manual correction records buyer provenance and preserves the source", async () => {
+  const cwd = process.cwd();
+  const folder = await mkdtemp(
+    path.join(tmpdir(), "carproof-mileage-correction-"),
+  );
+  const original = {
+    date: "2025-06-14",
+    km: null,
+    identity: "MH02AB1234",
+    items: [],
+    notes: [],
+    page: 2,
+    excerpt: "Odometer: [unreadable]",
+    reviewReasons: ["Odometer reading is unknown; review the original page."],
+  };
+  try {
+    process.chdir(folder);
+    const app = createApp({
+      live: true,
+      verifySession: async (req) => ({
+        id: req.headers.cookie === "a" ? "a" : "b",
+        email: "synthetic@example.invalid",
+        name: "Synthetic",
+        emailVerified: true,
+      }),
+    });
+    const created = await call(app, "/api/cases", {
+      make: "Synthetic",
+      model: "Synthetic",
+      year: 2019,
+      name: "Mileage correction",
+    });
+    assert.equal(created.status, 201);
+    await inWorkspace("user:a", () =>
+      mutate((state) => {
+        state.documents.push({
+          id: "synthetic-doc",
+          caseId: created.body.id,
+          name: "invoice.pdf",
+          kind: "service",
+          status: "review",
+          file: "not-read.pdf",
+          facts: [{ ...original, extractionMethod: "gemini-vision" }],
+        });
+      }),
+    );
+    const body = {
+      ...original,
+      km: 42000,
+      page: 99,
+      excerpt: "Caller-supplied quote",
+      extractionMethod: "gemini-text",
+      mileageProvenance: "source-text",
+      corrected: false,
+    };
+    const route = "/api/documents/synthetic-doc/facts/0";
+    assert.equal((await call(app, route, body, "b", "PATCH")).status, 404);
+    assert.equal((await call(app, route, body, "a", "PATCH")).status, 200);
+    const result = await call(
+      app,
+      `/api/cases/${created.body.id}`,
+      {},
+      "a",
+      "GET",
+    );
+    const [document] = result.body.documents;
+    const [saved] = document.facts;
+    assert.equal(document.status, "ready");
+    assert.equal(saved.km, 42000);
+    assert.equal(saved.mileageProvenance, "buyer");
+    assert.equal(saved.corrected, true);
+    assert.equal(saved.page, original.page);
+    assert.equal(saved.excerpt, original.excerpt);
+    assert.equal(saved.extractionMethod, "gemini-vision");
+  } finally {
+    process.chdir(cwd);
+    await rm(folder, { recursive: true, force: true });
+  }
+});
