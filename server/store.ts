@@ -2,11 +2,16 @@ import "dotenv/config";
 import { publicDemo, readOnlyError } from "./portfolio";
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import type { PoolClient, Pool } from "pg";
-import type { Case, Doc } from "./domain";
+import type { Case, Doc, Reference } from "./domain";
 import { pool } from "./database";
 import { caseOwner } from "./config";
 import { requireOwnedCase, evidenceVersion } from "./buyer-report";
 import { demo, workspaceOwner } from "./workspace";
+import {
+  applicable,
+  maintenanceVersion,
+  maintenanceQuestion,
+} from "./maintenance-grounding";
 import { reviewLegacyMileage } from "./mileage";
 export { demo } from "./workspace";
 // Demo is always local, even when development database credentials are present.
@@ -403,21 +408,48 @@ export async function saveAnswer(
     );
   });
 }
+// Project historical guidance at read time only. The stored answer, private
+// citations and ownership remain unchanged. Also guard a later variant edit.
+export function visibleAnswer(c: Case, payload: any) {
+  if (!payload || payload.state !== "answered") return payload;
+  const refs = payload.references || [];
+  const historical =
+    payload.maintenanceVersion !== maintenanceVersion &&
+    (refs.length ||
+      maintenanceQuestion.test(payload.text) ||
+      maintenanceQuestion.test(payload.question) ||
+      payload.calls?.includes("search_maintenance_reference"));
+  if (!historical && refs.every((r: Reference) => applicable(r, c)))
+    return payload;
+  return {
+    state: "grounding_failed",
+    question: payload.question,
+    requestId: payload.requestId,
+    text: "This saved answer predates current validation or vehicle details. Ask again to check the applicable references.",
+    mode: payload.mode,
+    citations: [],
+    references: [],
+    retryable: true,
+  };
+}
 export async function readAnswer(caseId: string, id: string) {
   const owner = workspaceOwner();
   if (demo) {
     const state = await read();
-    requireOwnedCase(state.cases, caseId, owner);
-    return (
+    const c = requireOwnedCase(state.cases, caseId, owner);
+    return visibleAnswer(
+      c,
       state.answers?.find((a) => a.caseId === caseId && a.id === id)?.payload ||
-      null
+        null,
     );
   }
   const r = await pool!.query(
-    "SELECT a.payload FROM app_answers a JOIN app_cases c ON c.id=a.case_id WHERE a.id=$1 AND c.id=$2 AND c.owner_id=$3 AND c.deleted_at IS NULL",
+    "SELECT a.payload, c.payload AS vehicle FROM app_answers a JOIN app_cases c ON c.id=a.case_id WHERE a.id=$1 AND c.id=$2 AND c.owner_id=$3 AND c.deleted_at IS NULL",
     [id, caseId, owner],
   );
-  return r.rows[0]?.payload || null;
+  return r.rows.length
+    ? visibleAnswer(r.rows[0].vehicle, r.rows[0].payload)
+    : null;
 }
 export async function listAnswers(caseId: string) {
   const owner = workspaceOwner();

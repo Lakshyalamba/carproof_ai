@@ -52,6 +52,10 @@ export type Case = {
   model: string;
   year: number;
   variant: string;
+  engine?: string;
+  fuelType?: string;
+  transmission?: string;
+  market?: string;
 };
 export type Citation = { documentId: string; page: number; excerpt: string };
 export type Finding = {
@@ -141,6 +145,9 @@ export const ReferenceSchema = z.object({
   section: z.string(),
   sourceUrl: z.url({ protocol: /^https$/ }).optional(),
   edition: z.string().min(1).optional(),
+  engine: z.string().trim().min(1).optional(),
+  fuelType: z.string().trim().min(1).optional(),
+  transmission: z.string().trim().min(1).optional(),
   market: z.string().min(1).optional(),
   page: z.number().int().positive().optional(),
   text: z.string(),

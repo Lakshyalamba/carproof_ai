@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Reference, Case, Citation, Doc } from "./domain";
-import { matches } from "./domain";
+import { checkMaintenance, MaintenanceFailure } from "./maintenance-grounding";
 export const AnswerSchema = z.object({
   text: z.string().min(1),
   citations: z.array(
@@ -104,14 +105,18 @@ export function validateGrounding(
     throw Error("Missing maintenance citations");
   const references = result.references.map((ref) => {
     const passage = allowed.find((p) => p.passageId === ref.passageId);
-    if (!passage || !matches(passage, c) || !passage.text.includes(ref.excerpt))
+    if (!passage || !passage.text.includes(ref.excerpt))
       throw Error("Invalid maintenance citation");
-    // An interval-bearing answer must cite supporting words, not just the title.
+    if (
+      allowed.some(
+        (p) => p.passageId === ref.passageId && !isDeepStrictEqual(p, passage),
+      )
+    )
+      throw new MaintenanceFailure("provenance", [passage.passageId]);
     return { ...passage, excerpt: ref.excerpt };
   });
-  // Never pool odometer readings with maintenance intervals. Classify each
-  // numerical clause conservatively; ambiguous claims fail closed. This is a
-  // provenance check, not a general natural-language entailment proof.
+  // Only document claims remain after complete schedule validation.
+  const documentText = checkMaintenance(result.text, references, allowed, c);
   const quantityPattern =
     /\b((?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d[\d,]*)(?:\.\d+)?)\s*-?\s*(km|kilomet(?:er|re)s?|mi|miles?|months?|years?)\b/gi;
   const distance = /^(?:k|mi)/i;
@@ -124,9 +129,6 @@ export function validateGrounding(
     `${Number(m[1].replace(/[, \u00a0\u202f]/g, ""))}:${unit(m[2])}`;
   const quantities = (text: string) =>
     [...text.matchAll(quantityPattern)].map(key);
-  const maintenanceNumbers = new Set(
-    references.flatMap((r) => quantities(r.excerpt)),
-  );
   const documentNumbers = new Set(
     documents
       ? documents.flatMap((document) =>
@@ -150,14 +152,14 @@ export function validateGrounding(
   const labeledQuantity = new RegExp(quantityPattern.source, "iy");
   if (
     documents &&
-    [...result.text.matchAll(labeledClaim)].some((label) => {
+    [...documentText.matchAll(labeledClaim)].some((label) => {
       labeledQuantity.lastIndex = label.index + label[0].length;
-      const quantity = labeledQuantity.exec(result.text);
+      const quantity = labeledQuantity.exec(documentText);
       return !quantity || !distance.test(quantity[2]);
     })
   )
     throw Error("Answer contains an unsupported interval or reading");
-  for (const clause of result.text.split(
+  for (const clause of documentText.split(
     /(?:[;!?\n]|\.(?!\d)|\b(?:whereas|while|but)\b)/i,
   )) {
     for (const m of clause.matchAll(quantityPattern)) {
@@ -177,13 +179,12 @@ export function validateGrounding(
         );
       // Explicit recommendations cannot borrow a number from a vehicle document,
       // even if that document is mentioned in the same clause.
-      const supported =
-        interval || !distance.test(m[2])
-          ? maintenanceNumbers
-          : vehicle || !maintenance
-            ? documentNumbers
-            : new Set<string>();
-      if (!supported.has(key(m)))
+      if (
+        interval ||
+        !distance.test(m[2]) ||
+        (maintenance && !vehicle) ||
+        !documentNumbers.has(key(m))
+      )
         throw Error("Answer contains an unsupported interval or reading");
     }
   }

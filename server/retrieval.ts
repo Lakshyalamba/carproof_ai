@@ -1,3 +1,4 @@
+import { trustedPilot, applicable } from "./maintenance-grounding";
 import { readFile } from "node:fs/promises";
 import { ReferenceSchema, matches, type Reference, type Case } from "./domain";
 import { demo } from "./store";
@@ -93,7 +94,7 @@ export async function retrieve(
           ...result,
           state: result.variants.length ? "ambiguous_variant" : "unavailable",
         };
-      result.passages = refs.filter((r) => matches(r, c));
+      result.passages = refs.filter((r) => r.synthetic && applicable(r, c));
     } else {
       result.variants = (
         await a.variants(vehicleFilter(c, false, dataset))
@@ -116,13 +117,14 @@ export async function retrieve(
       result.passages = ReferenceSchema.array().parse(
         await a.aggregate(vectorQuery(c, vector, dataset)),
       );
-      if (result.passages.some((r) => !matches(r, c)))
+      if (result.passages.some((r) => !applicable(r, c)))
         throw Error("PostgreSQL returned an out-of-scope reference");
       if (
-        dataset === maintenancePilotDataset &&
-        result.passages.some((r) => r.synthetic)
+        result.passages.some((r) =>
+          dataset === maintenancePilotDataset ? !trustedPilot(r) : !r.synthetic,
+        )
       )
-        throw Error("PostgreSQL returned a synthetic reference for the pilot");
+        throw Error("Unexpected maintenance dataset provenance");
     }
     result.sourceIds = [...new Set(result.passages.map((r) => r.sourceId))];
     result.state = result.passages.length ? "matched" : "unavailable";

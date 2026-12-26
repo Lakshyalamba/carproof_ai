@@ -1,9 +1,13 @@
+import {
+  applicable,
+  maintenanceText,
+  maintenanceVersion,
+} from "./maintenance-grounding";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   ReferenceSchema,
   findings,
-  matches,
   type Case,
   type Doc,
   type Citation,
@@ -18,6 +22,7 @@ export type ReportProgress = {
   updatedAt: string;
 };
 export type MaintenanceSnapshot = {
+  maintenanceVersion?: number;
   text: string;
   mode: string;
   executionMode: string;
@@ -212,7 +217,9 @@ export function buildBuyerReport(c: Case, docs: Doc[]) {
   const fresh =
     !!m &&
     m.evidenceVersion === version &&
-    m.references.every((r) => matches(r, c));
+    m.maintenanceVersion === maintenanceVersion &&
+    m.references.length > 0 &&
+    m.references.every((r) => applicable(r, c));
   if (fresh) {
     const refs = m.references.map((r) => ({
       ...r,
@@ -237,7 +244,7 @@ export function buildBuyerReport(c: Case, docs: Doc[]) {
         ? "Refresh maintenance guidance"
         : "Check the matching maintenance schedule",
       m
-        ? "Evidence or vehicle details changed since the saved maintenance answer. Its earlier intervals are not shown."
+        ? "Evidence, vehicle details or validation rules changed since the saved maintenance answer. Its earlier intervals are not shown."
         : "No current grounded maintenance answer has been saved for this evidence. Documented service work does not establish complete service history.",
       variantConfirmed
         ? "Ask a maintenance question in the investigation view to check matching references, then ask the seller for invoices confirming the work completed."
@@ -322,10 +329,12 @@ export function captureMaintenance(c: Case, docs: Doc[], result: any) {
     result.references.map((r: unknown) => ReferenceSchema.parse(r)),
     citations,
     true,
+    docs,
   );
   c.buyerReport ||= { progress: {} };
   c.buyerReport.maintenance = {
-    text: parsed.text,
+    text: maintenanceText(references),
+    maintenanceVersion,
     mode: result.mode,
     executionMode: result.executionMode,
     capturedAt: new Date().toISOString(),

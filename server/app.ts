@@ -20,7 +20,7 @@ import {
   updateDocument,
   caseTransaction,
 } from "./store";
-import { FactSchema, findings } from "./domain";
+import { type Case, FactSchema, findings } from "./domain";
 import { extract } from "./providers";
 import { normalizeFact, MAX_PDF_PAGES } from "./document-extraction";
 import { answer, search } from "./agent";
@@ -46,6 +46,12 @@ import { GenerationFailure } from "./generation-retry";
 import { useQuota, UsageError, type ExtractionLease } from "./usage";
 import { resolveReference } from "./reference-citations";
 await mkdir("uploads", { recursive: true });
+// Only the report route checks evidence freshness before returning guidance.
+function caseSummary({ buyerReport, ...vehicle }: Case) {
+  return buyerReport
+    ? { ...vehicle, buyerReport: { progress: buyerReport.progress } }
+    : vehicle;
+}
 export function createApp(
   options: {
     live?: boolean;
@@ -243,7 +249,7 @@ export function createApp(
   app.get("/api/cases", async (req, res) => {
     const state = await read(undefined, req.query.summary === "1");
     res.json({
-      cases: state.cases,
+      cases: state.cases.map(caseSummary),
       documents: state.documents.map(
         ({ file: _file, ...document }) => document,
       ),
@@ -276,7 +282,7 @@ export function createApp(
     }
     const documents = s.documents.filter((d) => d.caseId === c.id);
     res.json({
-      case: c,
+      case: caseSummary(c),
       documents,
       findings: findings(documents),
       evidenceVersion: evidenceVersion(c, documents),
