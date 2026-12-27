@@ -122,7 +122,7 @@ The focused suite uses stubbed Auth responses and transactional quota doubles, i
 
 ## Start the credential-free demo
 
-Node 22+ is recommended. Run from this directory:
+Use Node 24, matching CI and the two Docker images. The isolated PDF child uses native TypeScript support. Run from this directory.
 
 ```sh
 npm install --cache /private/tmp/carproof-npm-cache
@@ -134,7 +134,7 @@ npm run dev
 
 Open http://127.0.0.1:5173. Demo mode always uses isolated local `data/demo-store.json`, deterministic PDF extraction, synthetic references and a simulated agent, even if `DATABASE_URL` is configured. It does not exercise Gemini, PostgreSQL retrieval or OCR. The seed command replaces only the three named demo cases; other records are preserved.
 
-**The mileage mismatch** has a 58,000 km invoice dated 2025-06-14 and a 42,000 km listing dated 2026-11-20. Open both source buttons in the finding to view the original PDF page and excerpt. Create a case and upload `uploads/consistent-service.pdf` as a service invoice to exercise normal upload/processing. Accepted PDFs are at most 10 MB and checked by extension, MIME and header. Demo extraction recognizes ISO dates, `Registration:`, readings in km, `Work:` and `Notes:`. Scanned and mixed PDF pages use the configured Gemini model by default; no additional OCR provider is required.
+**The mileage mismatch** has a 58,000 km invoice dated 2025-06-14 and a 42,000 km listing dated 2026-11-20. Open both source buttons in the finding to view the original PDF page and excerpt. Create a case and upload `uploads/consistent-service.pdf` as a service invoice to exercise normal upload/processing. The default file limit is 10 MiB. A separate child process validates the PDF structure and resource budgets before storage. Demo extraction recognizes ISO dates, `Registration:`, readings in km, `Work:` and `Notes:`. Scanned and mixed PDF pages use the configured Gemini model by default; no additional OCR provider is required.
 
 Ask **What maintenance might be due?** Maintenance citations open their exact source passage, scope metadata and supporting excerpt. Reference links are bound to case, answer request and passage, and expire after 30 minutes or server restart. Original PDF links retain stable document IDs and page numbers.
 
@@ -266,7 +266,9 @@ Verified on 2026-12-05: all four scenarios passed in one live Gemini/Neon run, w
 
 ## Scanned and mixed PDFs
 
-The normal upload endpoint accepts unencrypted PDFs up to **10 MB and 50 pages**, including image-only scans and mixed text/scanned PDFs. Images must be wrapped in a PDF; standalone JPEG/PNG uploads are not accepted. Pages with fewer than 40 usable letters/digits (or excessive replacement characters) are routed to the visual path individually. Text pages retain the existing structured text extraction. Gemini receives only each low-text page as a single-page PDF; the server assigns the original uploaded page number to its facts. Source links continue to open the unmodified original PDF at that page.
+See [PDF security and startup checks](docs/PDF_SECURITY_AND_RELIABILITY.md) for server budgets, failure codes, the parser process and container checks. Rebuild older portfolio packages using `npm run build:portfolio` to include fixture hashes. Public mode requires the packaged working directory. Both Render blueprints now use `/api/ready`. This local change does not update deployed services.
+
+The normal upload endpoint accepts unencrypted PDFs up to **10 MiB and 50 pages** by default, with at most 25 scanned pages and cumulative text and image limits, including image-only scans and mixed text/scanned PDFs. Images must be wrapped in a PDF; standalone JPEG/PNG uploads are not accepted. Pages with fewer than 40 usable letters/digits (or excessive replacement characters) are routed to the visual path individually. Text pages retain the existing structured text extraction. Gemini receives only each low-text page as a single-page PDF; the server assigns the original uploaded page number to its facts. Source links continue to open the unmodified original PDF at that page.
 
 The default `GEMINI_GENERATION_MODEL` supports [PDF input and structured output](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite). Configure `GEMINI_API_KEY` server-side and `DATABASE_URL` for live storage; no new paid OCR provider is needed. Each generation uses the existing bounded retry policy. Dates, integer odometer readings, identifiers and service-item arrays are validated. Scan results include per-field readability, a transcription and supporting excerpt; uncertain/redacted values are forced to unknown rather than inferred. Such documents enter **review** with source citations. Unknown readings are excluded from deterministic mileage comparisons. Buyer corrections retain the original page/excerpt and clear only resolved review reasons.
 
@@ -441,7 +443,7 @@ npm ci --include=dev
 PUBLIC_DEMO=true DEMO_MODE=true HOST=0.0.0.0 PORT=3001 npm start
 ```
 
-Use the host's assigned `PORT` instead of 3001 when required. Set `PUBLIC_DEMO=true`, `DEMO_MODE=true`, and `HOST=0.0.0.0` in its environment; **do not add Gemini, Neon or Auth secrets**. Put HTTPS in front of this service, route all paths to it without rewriting `/api`, and keep the working directory at the artifact root. Health check: `GET /api/session` returns demo mode with `publicDemo: true`. Sample PDFs stay outside `dist/` and are read through `/api/documents/:id/file`. No persistent volume or database is needed. Keep any future private beta on a separate origin/service with its own secrets and storage. The artifact is prepared locally; choosing a host, reviewing its free-tier limits, publishing and testing the final HTTPS URL remain explicit later steps.
+Use the host's assigned `PORT` instead of 3001 when required. Set `PUBLIC_DEMO=true`, `DEMO_MODE=true`, and `HOST=0.0.0.0` in its environment; **do not add Gemini, Neon or Auth secrets**. Put HTTPS in front of this service, route all paths to it without rewriting `/api`, and keep the working directory at the artifact root. Point the health check at `GET /api/ready`. Confirm demo mode separately with `GET /api/session` and `publicDemo: true`. Sample PDFs stay outside `dist/` and are read through `/api/documents/:id/file`. No persistent volume or database is needed. Keep any future private beta on a separate origin/service with its own secrets and storage. The artifact is prepared locally; choosing a host, reviewing its free-tier limits, publishing and testing the final HTTPS URL remain explicit later steps.
 
 ### Recording walkthrough (about one minute)
 
@@ -536,7 +538,7 @@ git push origin main
 PORTFOLIO_BASE_URL=https://carproof-ai-demo.onrender.com npm run evaluate:portfolio
 ```
 
-Keep the existing Dockerfile path, Free plan, `/api/session` health check and manual deploy setting when recreating the service through **New → Web Service → Public Git Repository**. Use the public repository URL `https://github.com/Lakshyalamba/carproof_ai.git`, branch `main`; no account-wide repository permissions are needed. Alternatively use the checked-in Blueprint. After each deployment, visually inspect both original PDF pages as well as running HTTP checks.
+Keep the existing Dockerfile path, Free plan, `/api/ready` health check and manual deploy setting when recreating the service through **New → Web Service → Public Git Repository**. Use the public repository URL `https://github.com/Lakshyalamba/carproof_ai.git`, branch `main`; no account-wide repository permissions are needed. Alternatively use the checked-in Blueprint. After each deployment, visually inspect both original PDF pages as well as running HTTP checks.
 
 ## Separate hosted private workspace
 
@@ -562,7 +564,7 @@ HOST=127.0.0.1 PORT=3018 node --env-file=.env.production --import tsx server/ind
 AUTH_EVAL_BASE_URL=http://127.0.0.1:3018 node --env-file=.env.production --import tsx scripts/evaluate-auth.ts
 ```
 
-Render setup: **New → Web Service → Public Git Repository**, `https://github.com/Lakshyalamba/carproof_ai.git`, `main`, Docker, `./Dockerfile.workspace`, Singapore, **Free**, health check `/api/session`, Auto-Deploy Off. Import `.env.production` with **Add from .env → Choose a file** before deploying. If the assigned origin differs from the prepared `AUTH_ALLOWED_ORIGINS`, update that value and the production Neon Auth trusted domain before authentication checks. The new production Auth integration allows only the prepared HTTPS domain and has localhost disabled. No OAuth UI was added; sign-in remains the existing email/password flow.
+Render setup: **New → Web Service → Public Git Repository**, `https://github.com/Lakshyalamba/carproof_ai.git`, `main`, Docker, `./Dockerfile.workspace`, Singapore, **Free**, health check `/api/ready`, Auto-Deploy Off. Import `.env.production` with **Add from .env → Choose a file** before deploying. If the assigned origin differs from the prepared `AUTH_ALLOWED_ORIGINS`, update that value and the production Neon Auth trusted domain before authentication checks. The new production Auth integration allows only the prepared HTTPS domain and has localhost disabled. No OAuth UI was added; sign-in remains the existing email/password flow.
 
 The Free host sleeps after inactivity; it is suitable for this beta preview rather than an always-on service. Gemini calls consume the configured account's quota. The production Auth integration currently uses Neon's shared email sender with email/password sign-up; configure your own SMTP sender and verify delivery before a wider production launch, following [Neon's production checklist](https://neon.com/docs/auth/production-checklist). Do not enable or claim production email verification until its actual email/code flow has been tested.
 

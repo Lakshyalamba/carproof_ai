@@ -1,3 +1,4 @@
+import { testPdf } from "../scripts/test-pdf";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -129,7 +130,7 @@ test("private API integration: isolated verified identities, original files, ans
     form.append("kind", "listing");
     form.append(
       "file",
-      new Blob(["%PDF-synthetic-test-only"], { type: "application/pdf" }),
+      new Blob([new Uint8Array(await testPdf())], { type: "application/pdf" }),
       "synthetic.pdf",
     );
     const ur = await fetch(base + `/api/cases/${a.id}/documents`, {

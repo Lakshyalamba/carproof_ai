@@ -7,6 +7,8 @@ const get = async (p: string) => {
   assert.ok(r.ok, `${p}: HTTP ${r.status}`);
   return r;
 };
+assert.deepEqual(await (await get("/api/live")).json(), { live: true });
+assert.deepEqual(await (await get("/api/ready")).json(), { ready: true });
 const session = await (await get("/api/session")).json();
 assert.equal(session.publicDemo, true);
 assert.equal(session.user, null);

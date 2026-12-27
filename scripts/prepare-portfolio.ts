@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, readdir, writeFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, mkdir, readdir, writeFile, rm, readFile } from "node:fs/promises";
 import path from "node:path";
 import { createScanFixtures } from "./scan-fixtures";
 const target = "release/portfolio";
@@ -108,10 +109,16 @@ if (
   )
 )
   throw Error("Unsafe artifact inventory");
+const sha256: Record<string, string> = {};
+for (const file of inventory)
+  if (!file.startsWith("server/") && !file.startsWith("package"))
+    sha256[file] = createHash("sha256")
+      .update(await readFile(path.join(target, file)))
+      .digest("hex");
 await writeFile(
   `${target}/manifest.json`,
   JSON.stringify(
-    { synthetic: true, readOnly: true, files: inventory },
+    { synthetic: true, readOnly: true, files: inventory, sha256 },
     null,
     2,
   ),

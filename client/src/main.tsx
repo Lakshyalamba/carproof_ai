@@ -1023,6 +1023,7 @@ function App({
                             )}
                             {(d.status === "failed" ||
                               (d.status === "processing" && !d.job)) &&
+                              d.retryable !== false &&
                               !publicDemo && (
                                 <button
                                   disabled={busy}

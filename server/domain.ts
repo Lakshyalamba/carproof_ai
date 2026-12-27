@@ -33,6 +33,7 @@ export type Doc = {
   kind: string;
   status: string;
   error?: string;
+  retryable?: boolean;
   job?: {
     state: "pending" | "processing" | "completed" | "failed";
     attempts: number;

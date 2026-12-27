@@ -46,7 +46,12 @@ export function PdfPagePreview({
         );
         const bytes = await response.arrayBuffer();
         if (!active) return;
-        loading = getDocument({ data: bytes });
+        loading = getDocument({
+          data: bytes,
+          maxImageSize: 24000000,
+          stopAtErrors: true,
+          verbosity: 0,
+        });
         const pdf = await loading.promise;
         if (!active) return;
         if (!Number.isInteger(page) || page < 1 || page > pdf.numPages)
@@ -58,6 +63,15 @@ export function PdfPagePreview({
           scale: Math.min(1200 / original.width, 2400 / original.height),
         });
         const density = Math.min(window.devicePixelRatio || 1, 2);
+        if (
+          ![viewport.width, viewport.height].every(
+            (n) => Number.isFinite(n) && n > 0,
+          ) ||
+          Math.ceil(viewport.width * density) *
+            Math.ceil(viewport.height * density) >
+            12000000
+        )
+          throw Error("Invalid page dimensions");
         canvas.width = Math.ceil(viewport.width * density);
         canvas.height = Math.ceil(viewport.height * density);
         canvas.style.width = "100%";
