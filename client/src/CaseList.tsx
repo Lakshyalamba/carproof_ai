@@ -8,6 +8,7 @@ export function CaseList({
   publicDemo,
   createCase,
   choose,
+  compare,
 }: {
   cases: Case[];
   caseDocuments: Doc[];
@@ -15,6 +16,7 @@ export function CaseList({
   publicDemo: boolean;
   createCase: () => void;
   choose: (vehicle: Case) => void;
+  compare?: () => void;
 }) {
   return (
     <>
@@ -28,7 +30,14 @@ export function CaseList({
           </p>
         </div>
         {!publicDemo && (
-          <button onClick={() => createCase()}>Create case</button>
+          <div className="case-list-actions">
+            {compare && (
+              <button className="secondary" onClick={compare}>
+                Compare cases
+              </button>
+            )}
+            <button onClick={() => createCase()}>Create case</button>
+          </div>
         )}
       </div>
       {loading ? (
