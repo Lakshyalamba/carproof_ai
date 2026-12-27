@@ -548,3 +548,96 @@
     padding: 24px;
   }
 }
+
+/* Evidence-only intelligence uses the existing workspace tokens. */
+@media screen {
+  .vehicle-intelligence {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: clamp(16px, 2vw, 28px);
+    margin-top: 24px;
+  }
+  .intelligence-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: start;
+    gap: 12px;
+  }
+  .intelligence-header h2 {
+    margin: 0;
+  }
+  .intelligence-header p,
+  .mileage-plot figcaption {
+    color: var(--muted);
+  }
+  .vehicle-intelligence > details {
+    border-top: 1px solid var(--line);
+  }
+  .vehicle-intelligence summary {
+    font-weight: 650;
+    cursor: pointer;
+    padding: 12px 0;
+  }
+  .intelligence-group {
+    max-width: 760px;
+    margin-bottom: 14px;
+  }
+  .mileage-plot {
+    margin: 0 0 14px;
+  }
+  .mileage-plot svg {
+    width: 100%;
+    max-width: 540px;
+    display: block;
+  }
+  .mileage-plot text {
+    font-size: 11px;
+    fill: var(--muted);
+  }
+  .mileage-plot figcaption,
+  .mileage-intervals {
+    font-size: 13px;
+  }
+  .intelligence-rows {
+    list-style: none;
+    padding: 0;
+  }
+  .intelligence-rows li,
+  .coverage-matrix > div,
+  .investigation-action {
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+  }
+  .intelligence-rows li {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px 16px;
+    align-items: baseline;
+    flex-wrap: wrap;
+  }
+  .intelligence-rows small {
+    display: block;
+    color: var(--muted);
+  }
+  .intelligence-sources {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .coverage-matrix dt {
+    font-weight: 650;
+  }
+  .coverage-matrix dt span {
+    display: inline-block;
+    font-size: 12px;
+    padding: 2px 6px;
+    background: var(--blue-soft);
+    margin-left: 4px;
+  }
+  .coverage-matrix dd {
+    margin: 5px 0;
+    color: var(--muted);
+  }
+}

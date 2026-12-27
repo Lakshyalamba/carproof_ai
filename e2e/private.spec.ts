@@ -47,6 +47,19 @@ test("verified session, review, buyer correction and deletion", async ({
   await page.getByLabel("Odometer (km)").fill("59000");
   await button("Save corrections").click();
   await expect(page.getByText(/Mileage entered by buyer/)).toBeVisible();
+  await button(/^Overview$/).click();
+  const intelligence = page.getByRole("region", {
+    name: "Vehicle intelligence",
+  });
+  await intelligence
+    .getByText("Readings excluded from progression", { exact: true })
+    .click();
+  await expect(
+    intelligence.getByText(/Buyer-entered mileage · 59,000 km/),
+  ).toBeVisible();
+  await expect(
+    intelligence.getByText(/No supported, dated total odometer/),
+  ).toBeVisible();
   await button(/^Buyer Report$/).click();
   await expect(button("Preview printable report")).toBeVisible();
   await page
@@ -62,6 +75,22 @@ test("verified session, review, buyer correction and deletion", async ({
   const id = new URL(page.url()).searchParams.get("case");
   expect(id).toBeTruthy();
   expect((await request.get(url + "/api/cases/" + id)).status()).toBe(401);
+  await button(/^Documents/).click();
+  await button("Delete document").click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Delete document", exact: true })
+    .click();
+  await expect(page.getByText("service.pdf", { exact: true })).toHaveCount(0);
+  await button(/^Overview$/).click();
+  await expect(
+    intelligence.getByText(/No supported, dated total odometer/),
+  ).toBeVisible();
+  await expect(
+    intelligence.getByText("Readings excluded from progression", {
+      exact: true,
+    }),
+  ).toHaveCount(0);
   await button("Delete case").click();
   await page
     .getByRole("dialog")

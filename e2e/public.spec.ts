@@ -187,3 +187,41 @@ test("case navigation, document review and PDF controls fit responsive layouts",
     await viewportFits();
   }
 });
+
+test("vehicle intelligence exposes sourced progression, evidence gaps and the existing checklist", async ({
+  page,
+}) => {
+  const intelligence = page.getByRole("region", {
+    name: "Vehicle intelligence",
+  });
+  await expect(
+    intelligence.getByRole("img", { name: /Recorded mileage points/ }),
+  ).toBeVisible();
+  await expect(intelligence.getByText(/16,000 km lower/)).toBeVisible();
+  await intelligence
+    .getByRole("button", { name: "Open evidence · p. 2" })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("img", { name: "scanned-invoice.pdf · page 2" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await intelligence
+    .getByText("Evidence completeness", { exact: true })
+    .click();
+  await expect(
+    intelligence.getByText("Outside assessment", { exact: true }).first(),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await intelligence
+    .getByRole("button", { name: "Open investigation checklist" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Questions for the seller" }),
+  ).toBeVisible();
+  await expect(page.getByRole("textbox", { name: /Private note/ })).toHaveCount(
+    0,
+  );
+});

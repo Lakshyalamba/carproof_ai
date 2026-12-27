@@ -9,6 +9,7 @@ import { CaseDocuments, type Correction } from "./CaseDocuments";
 import { MaintenanceView } from "./MaintenanceView";
 import type { MaintenanceAnswer, MaintenanceReference } from "./workspace-api";
 import { CaseList } from "./CaseList";
+import { VehicleIntelligence } from "./VehicleIntelligence";
 import { CaseOverview } from "./CaseOverview";
 import { PublicEntry } from "./PublicEntry";
 import { Badge, Dialog, Empty } from "./ui";
@@ -465,14 +466,24 @@ export function Workspace({
                     onInvestigation={() => switchView("maintenance")}
                   />
                 ) : view === "overview" ? (
-                  <CaseOverview
-                    findings={data.findings}
-                    docs={docs}
-                    publicDemo={publicDemo}
-                    setPreview={setPreview}
-                    citation={citation}
-                    switchView={switchView}
-                  />
+                  <>
+                    <CaseOverview
+                      findings={data.findings}
+                      docs={docs}
+                      publicDemo={publicDemo}
+                      setPreview={setPreview}
+                      citation={citation}
+                      switchView={switchView}
+                    />
+                    {data.intelligence && (
+                      <VehicleIntelligence
+                        analysis={data.intelligence}
+                        open={setPreview}
+                        openReference={openReference}
+                        openReport={() => switchView("report")}
+                      />
+                    )}
+                  </>
                 ) : view === "documents" ? (
                   <CaseDocuments
                     docs={docs}

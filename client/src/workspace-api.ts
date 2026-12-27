@@ -1,3 +1,4 @@
+import type { VehicleIntelligence } from "../../server/vehicle-intelligence";
 import type { runAnswer } from "../../server/agent";
 import type { ReferenceCitation } from "../../server/reference-citations";
 import type { Case, Doc, Finding } from "../../server/domain";
@@ -8,6 +9,7 @@ export type CaseDetail = {
   documents: Doc[];
   findings: Finding[];
   evidenceVersion?: string;
+  intelligence?: VehicleIntelligence;
 };
 export type SavedAnswer = { id: string; question: string };
 export type MaintenanceAnswer = Awaited<ReturnType<typeof runAnswer>>;

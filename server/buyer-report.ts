@@ -3,6 +3,7 @@ import {
   maintenanceText,
   maintenanceVersion,
 } from "./maintenance-grounding";
+import { vehicleEvidence } from "./vehicle-evidence";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
@@ -76,9 +77,13 @@ export function requireOwnedCase(cases: Case[], id: string, owner: string) {
   if (!c) throw Object.assign(Error("Case not found"), { status: 404 });
   return c;
 }
-export function buildBuyerReport(c: Case, docs: Doc[]) {
+export function buildBuyerReport(
+  c: Case,
+  docs: Doc[],
+  analysis = vehicleEvidence(c.id, docs),
+  rules = findings(docs),
+) {
   const version = evidenceVersion(c, docs);
-  const rules = findings(docs);
   const items: ReportItem[] = [];
   function add(
     key: string,
@@ -148,6 +153,28 @@ export function buildBuyerReport(c: Case, docs: Doc[]) {
       f.detail,
       action,
       f.citations,
+    );
+  }
+  const priorIdentityReview = rules.some(
+    (f) => f.title === "Vehicle identity needs review",
+  );
+  for (const concern of analysis.concerns) {
+    if (
+      concern.rule === "identity-missing" ||
+      (concern.rule === "identity-conflict" && priorIdentityReview)
+    )
+      continue;
+    add(
+      concern.id,
+      concern.rule === "same-day-mileage" ||
+        concern.rule === "identity-conflict"
+        ? "discrepancy"
+        : "missing evidence",
+      "review",
+      concern.title,
+      concern.detail,
+      concern.action,
+      concern.citations,
     );
   }
   const readable = docs.filter(

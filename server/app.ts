@@ -26,6 +26,7 @@ import {
 } from "./store";
 import { type Case, type Doc, FactSchema, findings } from "./domain";
 import { extract } from "./providers";
+import { investigateVehicle } from "./vehicle-intelligence";
 import { normalizeFact, MAX_PDF_PAGES } from "./document-extraction";
 import { answer, search } from "./agent";
 import {
@@ -327,10 +328,12 @@ export function createApp(
       return;
     }
     const documents = s.documents.filter((d) => d.caseId === c.id);
+    const baseline = findings(documents);
     res.json({
       case: caseSummary(c),
       documents: documents.map(documentView),
-      findings: findings(documents),
+      findings: baseline,
+      intelligence: investigateVehicle(c, documents, demo, baseline),
       evidenceVersion: evidenceVersion(c, documents),
     });
   });

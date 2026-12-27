@@ -26,6 +26,10 @@ These checks ran against the **deployed HTTPS services**, using synthetic docume
 
 The app is a working hosted beta. Email readiness remains a launch blocker; passing upload/RAG checks does not verify email delivery. The private service runs application commit `e03283a`; repository-only evaluation/docs updates do not change the deployed application until a manual deploy. Free Render instances can cold-start after inactivity. Maintenance references are synthetic evaluation material, even when Gemini and PostgreSQL retrieval run live; they are not OEM advice.
 
+## Evidence-grounded vehicle intelligence
+
+The case overview groups supported odometer readings by recorded identifier, shows dated changes and source pages, and flags conflicts and missing evidence. Service mentions do not establish completion. The investigation priorities use the existing Buyer Report checklist, and calculations stay within the supplied evidence. An independent inspection remains necessary. See [Vehicle intelligence](docs/VEHICLE_INTELLIGENCE.md) for the rules and limits.
+
 ## Release verification
 
 The [verification workflow](.github/workflows/release-verification.yml) checks pushes and pull requests on Node 24.24.0. See [CI and quality gates](docs/CI_AND_QUALITY_GATES.md) for local results, diagnostics and proposed merge requirements. Hosted verification of these changes is pending.
