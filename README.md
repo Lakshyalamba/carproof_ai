@@ -1,14 +1,61 @@
 # CarProof AI
 
-## Live deployments
+## Earlier hosted releases
 
 **Private app:** [Sign in or create your private workspace](https://carproof-ai-app.onrender.com/).
 
 **Public read-only demo:** [Open the sample mileage investigation](https://carproof-ai-demo.onrender.com/demo?case=mileage). Hosted on Render Free; the first request after inactivity can take about a minute.
 
-An evidence-first investigation workspace for used-car buyers. React/TypeScript/Vite UI, Express backend, Google Gemini extraction and tool-calling Q&A, Neon PostgreSQL persistence and pgvector retrieval. Original document/page citations, deterministic mileage checks and the credential-free demo remain intact.
+CarProof AI helps used-car buyers reconcile listings and service records before paying. It extracts evidence from text and scanned PDFs, shows dated odometer history, opens original source pages, and turns unresolved findings into seller questions. Private workspaces add vehicle comparison, buyer-entered purchase budgets, and printable or JSON reports. The portfolio demo is read-only and runs on synthetic fixtures without credentials.
 
-## Current verification — 2026-12-11
+## Run the portfolio demo locally
+
+Use Node 24.24.0 and run these commands from a clean checkout.
+
+```bash
+npm ci
+npm run build:portfolio
+PORT=3005 npm run preview:portfolio
+```
+
+Open the [mileage case](http://127.0.0.1:3005/demo?case=mileage). The hosted links above point to earlier builds. For production status and verification, see the [development summary](docs/PROJECT_DEVELOPMENT_SUMMARY.md) and [staging readiness](docs/STAGING_AND_RELEASE_READINESS.md).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Browser["React + TypeScript + Vite"] --> API["Express API"]
+  Browser -. lazy PDF preview .-> Viewer["PDF.js bundled viewer and worker"]
+  Viewer --> API
+  API --> Auth["Neon Managed Auth session"]
+  API --> DB["Neon PostgreSQL: cases, jobs, facts, reports, quotas, pgvector"]
+  API --> Originals["Authorized originals: local filesystem or private object storage"]
+  API --> Worker["Leased PostgreSQL extraction worker"]
+  Worker --> DB
+  Worker --> Originals
+  Worker --> Gemini["Gemini generation and embeddings"]
+  API --> Gemini
+  API -. portfolio mode .-> Fixtures["Read-only synthetic fixtures"]
+```
+
+```mermaid
+flowchart TD
+  Upload["Owned PDF upload"] --> Job["Validated upload and durable extraction job"]
+  Job --> PDF["Bounded PDF child process"]
+  PDF --> Text["Extracted text or scanned page"]
+  Text --> Extract["Gemini structured extraction"]
+  Extract --> Evidence["Validated facts and original page references"]
+  Evidence --> Rules["Deterministic mileage, service, and report rules"]
+  Question["Maintenance question"] --> Agent["Bounded Gemini tool-calling agent"]
+  Agent --> Query["Case evidence and vehicle-filtered pgvector retrieval"]
+  Evidence --> Query
+  Query --> Grounding["Request-scoped citation and instruction checks"]
+  Grounding --> Answer["Qualified answer with citations or insufficient evidence"]
+```
+
+The demo uses fixture extraction, answers and PDFs. Signed-in requests derive ownership from the verified session. The API scopes reads and mutations to that owner, including original files, jobs, reports and exports. Maintenance intervals require applicable references. Odometer readings come from vehicle documents. Estimates never stand in for evidence. See the [buyer decision rules](docs/BUYER_DECISION_INTELLIGENCE.md) and the [recording script](docs/PORTFOLIO_DEMO.md).
+
+## Historical hosted verification — 2026-12-11
 
 These checks ran against the **deployed HTTPS services**, using synthetic documents and real managed test sessions:
 
@@ -24,7 +71,7 @@ These checks ran against the **deployed HTTPS services**, using synthetic docume
 | Custom SMTP delivery and email-verification delivery | **NOT VERIFIED** — production still uses Neon's shared sender; email verification is not required yet |
 | Actual native Save as PDF pagination and optional external OCR_URL service | **NOT VERIFIED** |
 
-The app is a working hosted beta. Email readiness remains a launch blocker; passing upload/RAG checks does not verify email delivery. The private service runs application commit `e03283a`; repository-only evaluation/docs updates do not change the deployed application until a manual deploy. Free Render instances can cold-start after inactivity. Maintenance references are synthetic evaluation material, even when Gemini and PostgreSQL retrieval run live; they are not OEM advice.
+The earlier hosted build was verified as a beta. Email readiness remains a launch blocker. The private service runs application commit `e03283a`; repository-only evaluation/docs updates do not change the deployed application until a manual deploy. Free Render instances can cold-start after inactivity. Maintenance references are synthetic evaluation material, even when Gemini and PostgreSQL retrieval run live; they are not OEM advice.
 
 ## Evidence-grounded vehicle intelligence
 
@@ -32,7 +79,7 @@ The case overview groups supported odometer readings by recorded identifier, sho
 
 ## Release verification
 
-The [verification workflow](.github/workflows/release-verification.yml) checks pushes and pull requests on Node 24.24.0. See [CI and quality gates](docs/CI_AND_QUALITY_GATES.md) for local results, diagnostics and proposed merge requirements. Hosted verification of these changes is pending.
+The [verification workflow](.github/workflows/release-verification.yml) checks pushes and pull requests on Node 24.24.0. See [CI and quality gates](docs/CI_AND_QUALITY_GATES.md) for local results, diagnostics and proposed merge requirements. For the latest local candidate, see the [final engineering audit](docs/FINAL_ENGINEERING_AUDIT.md) and [release checklist](docs/RELEASE_CHECKLIST.md). The Phase 5 hosted push passed all four gates. Phase 10 local verification covers 206 server tests, five staging-budget tests, 18 Chromium tests, 24 deterministic evaluations, both Docker images and disposable PostgreSQL. The newer build has no hosted or live staging result.
 
 Run from a disposable checkout without an environment file. Seeding writes synthetic local data. The final two commands require Docker. Chromium requires its system libraries on Linux.
 
@@ -40,6 +87,7 @@ Run from a disposable checkout without an environment file. Seeding writes synth
 export DEMO_MODE=true PUBLIC_DEMO=false
 npm ci
 npm run lint && npm run typecheck && npm test
+npm run test:staging-budget
 npm run seed && npm run evaluate
 npm run evaluate:rag -- --demo
 npm run evaluate:scans -- --demo
