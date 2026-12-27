@@ -29,15 +29,17 @@ Object.assign(process.env, {
 const { createApp } = await import("../server/app");
 const app = createApp({
   live: true,
-  verifySession: async (req) =>
-    req.headers.cookie === "fixture=buyer"
+  verifySession: async (req) => {
+    const fixture = req.headers.cookie?.match(/^fixture=(buyer|other)$/)?.[1];
+    return fixture
       ? {
-          id: "test-buyer",
-          name: "Buyer",
-          email: "buyer@example.test",
+          id: `test-${fixture}`,
+          name: fixture,
+          email: `${fixture}@example.test`,
           emailVerified: true,
         }
-      : null,
+      : null;
+  },
 });
 app.listen(3216, "127.0.0.1");
 process.once("SIGTERM", () => process.exit(0));

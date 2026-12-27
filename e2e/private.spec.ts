@@ -210,3 +210,168 @@ test("populated case dashboard keeps the case title and action in the visible ro
     await context.request.delete(url + "/api/cases/" + id, { headers });
   }
 });
+
+test("owned comparison, service review and private cost export boundaries", async ({
+  page,
+  context,
+  browser,
+  request,
+}, info) => {
+  await context.addCookies([
+    { name: "fixture", value: "buyer", url, httpOnly: true },
+  ]);
+  const other = await browser.newContext();
+  await other.addCookies([
+    { name: "fixture", value: "other", url, httpOnly: true },
+  ]);
+  const headers = { Origin: url };
+  const ids: string[] = [];
+  const cases = url + "/api/cases";
+  try {
+    for (const [name, variant] of [
+      ["Synthetic petrol review", "Petrol"],
+      ["Synthetic diesel comparison", "Diesel"],
+    ]) {
+      const response = await context.request.post(cases, {
+        headers,
+        data: {
+          name,
+          make: "Maruti Suzuki",
+          model: "Swift",
+          year: 2019,
+          variant,
+        },
+      });
+      expect(response.ok()).toBeTruthy();
+      ids.push((await response.json()).id);
+    }
+    const [id, otherId] = ids;
+    const endpoint = cases + "/" + id;
+    for (const origin of [undefined, "https://untrusted.invalid"])
+      expect(
+        (
+          await context.request.put(endpoint + "/purchase-plan", {
+            headers: origin ? { Origin: origin } : undefined,
+            data: { currency: "USD", amounts: { asking: "123" } },
+          })
+        ).status(),
+      ).toBe(403);
+    const compare = cases + "/compare?ids=" + ids.join(",");
+    expect((await request.get(compare)).status()).toBe(401);
+    expect((await other.request.get(compare)).status()).toBe(404);
+    expect((await other.request.get(endpoint + "/export")).status()).toBe(404);
+    expect(
+      (
+        await other.request.put(endpoint + "/purchase-plan", {
+          headers,
+          data: { currency: "USD", amounts: {} },
+        })
+      ).status(),
+    ).toBe(404);
+    expect(
+      (
+        await other.request.put(endpoint + "/service-confirmations/unknown", {
+          headers,
+          data: { confirmed: true },
+        })
+      ).status(),
+    ).toBe(404);
+    await page.goto(url + "/?case=" + id);
+    const button = (name: string | RegExp) =>
+      page.getByRole("button", { name, exact: typeof name === "string" });
+    await button(/^Documents/).click();
+    await page.getByLabel("Document type").selectOption("service");
+    const pdf = await testPdf(
+      1,
+      "Synthetic paid invoice\nService date: 2025-01-31\nRegistration: MH02AB1234\nOdometer: 38000 km\nCompleted work: replaced engine oil",
+    );
+    await page.getByLabel("PDF file").setInputFiles({
+      name: "synthetic-service.pdf",
+      mimeType: "application/pdf",
+      buffer: pdf,
+    });
+    await button("Upload evidence").click();
+    await expect(page.getByText(/38,000 km/).first()).toBeVisible();
+    await button("Overview").click();
+    await page
+      .getByText("Service history and maintenance", { exact: true })
+      .click();
+    await expect(page.getByText(/Not assessable/).first()).toBeVisible();
+    await expect(page.getByText(/Documented completed service/)).toBeVisible();
+    await button("Confirm service as buyer").click();
+    await expect(page.getByText(/Buyer-confirmed service/)).toBeVisible();
+    await page.reload();
+    await page
+      .getByText("Service history and maintenance", { exact: true })
+      .click();
+    await expect(page.getByText(/Buyer-confirmed service/)).toBeVisible();
+    await button("Buyer Report").click();
+    await page.getByText("Purchase cost planning", { exact: true }).click();
+    await page.getByLabel("Asking price").fill("12345.67");
+    await page.getByLabel("Immediate maintenance").fill("100.23");
+    await expect(
+      page.getByText(/Estimated purchase budget:.*12,445.90/),
+    ).toBeVisible();
+    await button("Save private estimates").click();
+    await expect(page.getByText("Private estimates saved.")).toBeVisible();
+    await page
+      .getByRole("textbox", { name: /Private note/ })
+      .first()
+      .fill("PRIVATE_SENTINEL");
+    await button("Save follow-up").first().click();
+    await expect(
+      page.getByText("Progress saved", { exact: true }),
+    ).toBeVisible();
+    await page.reload();
+    await expect(
+      page.getByRole("textbox", { name: /Private note/ }).first(),
+    ).toHaveValue("PRIVATE_SENTINEL");
+    await expect(
+      page.getByLabel("Include saved cost summary in print"),
+    ).toBeVisible();
+    const extractReport = async () => {
+      const pdf = await page.pdf({ format: "A4" });
+      return { pdf, pages: (await inspectPdf(pdf)).map((p) => p.text) };
+    };
+    const initial = await extractReport();
+    expect(initial.pages.join(" ")).toMatch(
+      /synthetic-service\.pdf\s*·\s*page 1/,
+    );
+    expect(initial.pages.join(" ")).not.toMatch(/PRIVATE_SENTINEL|12,445\.90/);
+    await page.getByLabel("Include saved cost summary in print").check();
+    const opted = await extractReport();
+    expect(opted.pages.join(" ")).toMatch(/12,445\.90/);
+    expect(opted.pages.join(" ")).not.toMatch(/PRIVATE_SENTINEL/);
+    await info.attach("private-report-redacted", {
+      body: initial.pdf,
+      contentType: "application/pdf",
+    });
+    const response = await context.request.get(endpoint + "/export");
+    expect(response.headers()["content-disposition"]).toContain("attachment");
+    const exported = await response.json();
+    expect(exported.schemaVersion).toBe(1);
+    expect(exported.service[0].status).toBe("documented-completed");
+    expect(JSON.stringify(exported)).not.toMatch(
+      /12,445\.90|12345|PRIVATE_SENTINEL|MH02AB1234|synthetic-service\.pdf/,
+    );
+    await page.goto(url + "/#cases");
+    await button("Compare cases").click();
+    await page.getByLabel("Synthetic petrol review", { exact: true }).check();
+    await page
+      .getByLabel("Synthetic diesel comparison", { exact: true })
+      .check();
+    const comparison = page.getByRole("region", { name: "Vehicle comparison" });
+    await expect(comparison.getByText(/38,000 km/)).toBeVisible();
+    await expect(comparison.getByText(/12,445\.90/)).toBeVisible();
+    expect(
+      (await context.request.delete(cases + "/" + otherId, { headers })).ok(),
+    ).toBeTruthy();
+    await button("Refresh comparison").click();
+    await expect(comparison.getByText(/not found/i)).toBeVisible();
+    await expect(comparison.getByText(/38,000 km/)).toHaveCount(0);
+  } finally {
+    for (const id of ids)
+      await context.request.delete(cases + "/" + id, { headers });
+    await other.close();
+  }
+});
