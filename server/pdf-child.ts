@@ -69,12 +69,14 @@ async function processPdf({ bytes, limits: l, page }: Work) {
       charge(Math.ceil(view.width), Math.ceil(view.height));
       const reader = p.streamTextContent().getReader();
       let text = "";
+      let lineBreak = false;
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         for (const part of value.items) {
           if (!("str" in part)) continue;
-          const add = (text ? " " : "") + part.str;
+          const add = (text ? (lineBreak ? "\n" : " ") : "") + part.str;
+          lineBreak = part.hasEOL;
           chars += add.length;
           budget(
             text.length + add.length <= l.pageChars && chars <= l.totalChars,
