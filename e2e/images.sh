@@ -25,9 +25,20 @@ wait_until_ready() {
  return 1
 }
 public_id=$(docker run -d --memory 512m -p 127.0.0.1::3001 "$tag-portfolio")
-endpoint="http://$(docker port "$public_id" 3001/tcp)"
-wait_until_ready curl -fsS --max-time 2 "$endpoint/api/ready"
-PORTFOLIO_BASE_URL="$endpoint" npm run evaluate:portfolio
+binding=$(docker port "$public_id" 3001/tcp)
+if [[ ! $binding =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] || (( BASH_REMATCH[1] > 65535 )); then
+  echo "Portfolio test port is not bound exclusively to IPv4 loopback" >&2
+  exit 1
+fi
+endpoint="http://$binding"
+loopback_ready() {
+  local status
+  status=$(curl -q --noproxy '*' --proto '=http' --silent --show-error --max-time 2 \
+    --output /dev/null --write-out '%{http_code}' "$endpoint/api/ready") &&
+    [[ $status == 200 ]]
+}
+wait_until_ready loopback_ready
+NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PORTFOLIO_BASE_URL="$endpoint" npm run evaluate:portfolio
 negative_id=$(docker run -d --network none --tmpfs /app/portfolio-data "$tag-portfolio")
 stopped() {
   [[ $(docker inspect -f '{{.State.Status}}' "$negative_id") == exited ]]
