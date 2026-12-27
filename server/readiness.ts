@@ -4,6 +4,7 @@ import { z } from "zod";
 import { FactSchema, ReferenceSchema, findings } from "./domain";
 import { readPdf } from "./document-storage";
 import { inspectPdf } from "./pdf-parser";
+import { portfolioAssets } from "./portfolio-assets";
 
 const json = async (file: string) => {
   const stat = await lstat(file);
@@ -20,6 +21,40 @@ const required = [
 ];
 const hash = (bytes: Buffer) =>
   createHash("sha256").update(bytes).digest("hex");
+const portfolioStore = z.strictObject({
+  cases: z
+    .array(
+      z.strictObject({
+        id: z.literal("mileage"),
+        name: z.literal("The mileage mismatch"),
+        ownerId: z.literal("local"),
+        make: z.literal("Maruti Suzuki"),
+        model: z.literal("Swift"),
+        year: z.literal(2019),
+        variant: z.literal("Petrol"),
+      }),
+    )
+    .length(1),
+  documents: z
+    .array(
+      z.strictObject({
+        id: z.string(),
+        caseId: z.literal("mileage"),
+        name: z.string(),
+        file: z.string(),
+        kind: z.enum(["service", "listing"]),
+        status: z.literal("ready"),
+        facts: z.array(
+          FactSchema.strict().extend({ notes: z.array(z.never()).length(0) }),
+        ),
+      }),
+    )
+    .length(2),
+  answers: z.array(z.never()).length(0),
+});
+export const validatePortfolioStore = (input: unknown) =>
+  portfolioStore.parse(input);
+
 export async function validatePublic() {
   const manifest = z
     .object({
@@ -29,16 +64,8 @@ export async function validatePublic() {
       sha256: z.record(z.string(), z.string()),
     })
     .parse(await json("manifest.json"));
-  const assets = manifest.files.filter((file) =>
-    /^dist\/assets\/[\w.-]+\.(?:css|js|mjs)$/.test(file),
-  );
-  if (
-    !assets.some((p) => p.includes("pdf.worker")) ||
-    !assets.some((p) => p.endsWith(".js")) ||
-    !assets.some((p) => p.endsWith(".css"))
-  )
-    throw Error("assets");
-  for (const file of [...required, ...assets]) {
+  const assets = (await portfolioAssets()).map((file) => "dist/" + file);
+  for (const file of new Set([...required, ...assets])) {
     const info = await lstat(file);
     if (
       !manifest.files.includes(file) ||
@@ -61,36 +88,7 @@ export async function validatePublic() {
         throw Error("page");
     }
   }
-  const store = z
-    .object({
-      cases: z
-        .array(
-          z.object({
-            id: z.literal("mileage"),
-            ownerId: z.literal("local"),
-            make: z.literal("Maruti Suzuki"),
-            model: z.literal("Swift"),
-            year: z.literal(2019),
-            variant: z.literal("Petrol"),
-          }),
-        )
-        .length(1),
-      documents: z
-        .array(
-          z.object({
-            id: z.string(),
-            caseId: z.literal("mileage"),
-            name: z.string(),
-            file: z.string(),
-            kind: z.string(),
-            status: z.literal("ready"),
-            facts: z.array(FactSchema),
-          }),
-        )
-        .length(2),
-      answers: z.array(z.never()).length(0),
-    })
-    .parse(await json("portfolio-data/store.json"));
+  const store = validatePortfolioStore(await json("portfolio-data/store.json"));
   for (const [id, name, page, km] of [
     ["mileage-service", "scanned-invoice.pdf", 2, 58000],
     ["mileage-listing", "listing.pdf", 1, 42000],
