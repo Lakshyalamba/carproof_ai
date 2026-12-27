@@ -27,6 +27,7 @@
     "evaluate:portfolio": "tsx scripts/evaluate-portfolio.ts",
     "db:verify-jobs": "tsx scripts/verify-jobs.ts",
     "test:browser": "playwright test",
+    "test:staging-budget": "tsx --test staging/*.test.ts",
     "verify:images": "bash e2e/images.sh"
   },
   "dependencies": {
