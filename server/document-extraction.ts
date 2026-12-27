@@ -13,6 +13,7 @@ import {
 import { demo } from "./store";
 import { citedMileage, validateExtractedMileage } from "./mileage";
 import { inspectPdf, splitPage, type PdfPage } from "./pdf-parser";
+import { verifyServiceLines } from "./service-planning";
 import { PdfError } from "./pdf-limits";
 import { limits, boundedBytes } from "./pdf-resources";
 import { usageLimits } from "./usage";
@@ -31,6 +32,7 @@ export const ScanResultSchema = z.object({
       mileageProvenance: true,
       reviewReasons: true,
       extractionMethod: true,
+      verifiedServiceLines: true,
     }).extend({
       certainty: z.object({
         date: certainty,
@@ -48,6 +50,7 @@ const textResultSchema = z.object({
       mileageProvenance: true,
       reviewReasons: true,
       extractionMethod: true,
+      verifiedServiceLines: true,
     }),
   ),
 });
@@ -182,7 +185,7 @@ function demoText(p: PdfPage): Fact {
         identity: p.text.match(/Registration:\s*([A-Z0-9]+)/i)?.[1] || null,
         items:
           p.text
-            .match(/Work:\s*(.*?)(?:Notes:|$)/i)?.[1]
+            .match(/Work:[ \t]*(.*?)(?:Notes:|\r?\n|$)/i)?.[1]
             ?.split(";")
             .map((x) => x.trim())
             .filter(Boolean) || [],
@@ -190,6 +193,7 @@ function demoText(p: PdfPage): Fact {
         page: p.page,
         excerpt,
         extractionMethod: "demo-text",
+        verifiedServiceLines: verifyServiceLines(excerpt, p.text),
       },
       "synthetic",
       p.text,
@@ -323,7 +327,11 @@ export async function extractPdfBytes(
         facts.push(
           normalizeFact(
             validateExtractedMileage(
-              { ...f, extractionMethod: "gemini-text" },
+              {
+                ...f,
+                extractionMethod: "gemini-text",
+                verifiedServiceLines: verifyServiceLines(f.excerpt, p.text),
+              },
               "source-text",
               p.text,
             ),

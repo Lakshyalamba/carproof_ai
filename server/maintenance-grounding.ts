@@ -168,6 +168,17 @@ function sourceRows(r: Reference): Row[] {
   return rows;
 }
 
+// Same scoped and provenance-checked rows used by answer grounding.
+export function planningRules(r: Reference, c: Case): Rule[] {
+  if (!applicable(r, c)) return [];
+  try {
+    return sourceRows(r).flatMap((row) => row.rules);
+  } catch (error) {
+    if (error instanceof MaintenanceFailure) return [];
+    throw error;
+  }
+}
+
 const syntheticLabel =
   "Synthetic reference only — verify the actual vehicle schedule before authorizing work.";
 const pilotLabel =

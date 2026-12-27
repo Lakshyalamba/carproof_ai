@@ -24,6 +24,7 @@ export const FactSchema = z.object({
     ])
     .optional(),
   reviewReasons: z.array(z.string()).optional(),
+  verifiedServiceLines: z.array(z.string().max(200)).max(50).optional(),
 });
 export type Fact = z.infer<typeof FactSchema>;
 export type Doc = {
@@ -47,6 +48,8 @@ export type Doc = {
 export type Case = {
   ownerId?: string;
   buyerReport?: import("./buyer-report").BuyerReportState;
+  purchasePlan?: import("./purchase-plan").PurchasePlan;
+  serviceConfirmations?: string[];
   id: string;
   name: string;
   make: string;
@@ -73,8 +76,15 @@ export const cite = (d: Doc, f: Fact): Citation => ({
 export function findings(docs: Doc[]): Finding[] {
   const out: Finding[] = [];
   const records = docs
+    .filter((d) => ["ready", "review"].includes(d.status))
     .flatMap((d) => d.facts.map((f) => ({ d, f })))
-    .filter((r) => r.f.date && r.f.km !== null)
+    .filter(
+      ({ f }) =>
+        f.date &&
+        f.km !== null &&
+        !f.corrected &&
+        f.mileageProvenance !== "buyer",
+    )
     .sort((a, b) => a.f.date!.localeCompare(b.f.date!));
   const ids = new Set(records.map((r) => r.f.identity).filter(Boolean));
   if (records.some((r) => !r.f.identity) || ids.size > 1)

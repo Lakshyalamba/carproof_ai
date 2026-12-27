@@ -1,6 +1,7 @@
 import type { Case, Citation, Doc, Finding } from "./domain";
 import { findings } from "./domain";
 import { buildBuyerReport } from "./buyer-report";
+import { maintenancePlan, serviceRecords } from "./service-planning";
 import { vehicleEvidence } from "./vehicle-evidence";
 
 type CoverageState =
@@ -36,6 +37,7 @@ export function investigateVehicle(
   docs: Doc[],
   syntheticFixtures = false,
   baseline?: Finding[],
+  asOf = new Date().toISOString().slice(0, 10),
 ) {
   const evidence = vehicleEvidence(c.id, docs, syntheticFixtures);
   const report = buildBuyerReport(
@@ -43,6 +45,17 @@ export function investigateVehicle(
     evidence.documents,
     evidence,
     baseline ?? findings(evidence.documents),
+  );
+  const references = report.items
+    .filter((item) => item.category === "maintenance follow-up")
+    .flatMap((item) => item.references);
+  const structuredService = serviceRecords(c, evidence.documents);
+  const schedule = maintenancePlan(
+    c,
+    evidence,
+    structuredService,
+    references,
+    asOf,
   );
   const coverage = (
     category: string,
@@ -199,11 +212,16 @@ export function investigateVehicle(
     mileage: evidence.mileage,
     excluded: evidence.excluded,
     service: evidence.service,
+    structuredService,
     coverage: coverageEntries,
     maintenance: {
-      status: "Not assessable" as const,
-      reason:
-        "The available facts do not verify the last completed service action and its applicable baseline. An inspection interval alone does not establish when work is due.",
+      status: schedule.length
+        ? ("Supported thresholds available" as const)
+        : ("Not assessable" as const),
+      schedule,
+      reason: schedule.length
+        ? "Estimates use the latest supported recorded mileage and the displayed assessment date. Check updated readings and actual applicability."
+        : "A verified service baseline, current evidence and a compatible recurring interval are required. An interval alone does not establish when work is due.",
       references: report.items
         .filter((item) => item.category === "maintenance follow-up")
         .flatMap((item) =>
