@@ -307,3 +307,32 @@ test("progress is isolated per case and never changes evidence fingerprints", ()
   assert.equal(untouched.addressed, false);
   assert.equal(untouched.note, "");
 });
+
+test("distinct mileage events on the same source pages keep separate checklist progress", () => {
+  const c = vehicle();
+  const documents = docs();
+  documents[0].facts.push({
+    ...documents[0].facts[0],
+    date: "2025-07-14",
+    km: 60000,
+    excerpt: "Synthetic invoice odometer 60000 km",
+  });
+  const items = buildBuyerReport(c, documents).items.filter(
+    (item) => item.severity === "alert",
+  );
+  assert.equal(items.length, 2);
+  assert.equal(new Set(items.map((item) => item.id)).size, 2);
+  updateReportProgress(c, documents, items[1].id, {
+    fingerprint: items[1].fingerprint,
+    addressed: true,
+    note: "Only the second event has been reviewed",
+  });
+  const refreshed = buildBuyerReport(c, documents).items.filter(
+    (item) => item.severity === "alert",
+  );
+  assert.deepEqual(
+    refreshed.map((item) => item.addressed),
+    [false, true],
+  );
+  assert.equal(refreshed[0].note, "");
+});

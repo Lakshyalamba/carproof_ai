@@ -1,3 +1,4 @@
+import { testPdf } from "../scripts/test-pdf";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
@@ -330,7 +331,8 @@ test("normal multipart upload keeps asynchronous extraction progress and origina
     });
     const boundary = "synthetic-carproof-boundary";
     const bytes = Buffer.from(
-      `--${boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\nservice\r\n--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="synthetic.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-SYNTHETIC-ONLY\r\n--${boundary}--\r\n`,
+      `--${boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\nservice\r\n--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="synthetic.pdf"\r\nContent-Type: application/pdf\r\n\r\n${(await testPdf(2)).toString("latin1")}\r\n--${boundary}--\r\n`,
+      "latin1",
     );
     const uploaded = await call(
       app,

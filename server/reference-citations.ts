@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { Reference, Case, Citation } from "./domain";
-import { matches } from "./domain";
+import type { Reference, Case, Citation, Doc } from "./domain";
+import { checkMaintenance, MaintenanceFailure } from "./maintenance-grounding";
 export const AnswerSchema = z.object({
   text: z.string().min(1),
   citations: z.array(
@@ -86,6 +87,7 @@ export function validateGrounding(
   allowed: Reference[],
   evidence: Citation[],
   maintenance: boolean,
+  documents?: Doc[],
 ) {
   for (const ct of result.citations)
     if (
@@ -103,34 +105,84 @@ export function validateGrounding(
     throw Error("Missing maintenance citations");
   const references = result.references.map((ref) => {
     const passage = allowed.find((p) => p.passageId === ref.passageId);
-    if (!passage || !matches(passage, c) || !passage.text.includes(ref.excerpt))
+    if (!passage || !passage.text.includes(ref.excerpt))
       throw Error("Invalid maintenance citation");
-    // An interval-bearing answer must cite supporting words, not just the title.
+    if (
+      allowed.some(
+        (p) => p.passageId === ref.passageId && !isDeepStrictEqual(p, passage),
+      )
+    )
+      throw new MaintenanceFailure("provenance", [passage.passageId]);
     return { ...passage, excerpt: ref.excerpt };
   });
-  // Never pool odometer readings with maintenance intervals. Classify each
-  // numerical clause conservatively; ambiguous claims fail closed. This is a
-  // provenance check, not a general natural-language entailment proof.
-  const quantityPattern =
-    /\b(\d[\d,]*(?:\.\d+)?)\s*(km|kilomet(?:er|re)s?|months?|years?)\b/gi;
-  const key = (m: RegExpMatchArray) =>
-    `${Number(m[1].replaceAll(",", ""))}:${/^k/i.test(m[2]) ? "km" : /^year/i.test(m[2]) ? "year" : "month"}`;
-  const quantities = (text: string) =>
-    [...text.matchAll(quantityPattern)].map(key);
-  const maintenanceNumbers = new Set(
-    references.flatMap((r) => quantities(r.excerpt)),
-  );
+  // Only document claims remain after complete schedule validation.
+  const documentText = checkMaintenance(result.text, references, allowed, c);
+  const numbers =
+    /\b(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?![\d,])|\d[\d,]*)(?:\.\d+)?/g;
+  const unitAt =
+    /\s*(?:-\s*)?(km|kilomet(?:er|re)s?|mi|miles?|months?|years?)\b/iy;
+  function quantities(text: string) {
+    return [...text.matchAll(numbers)].flatMap((number) => {
+      unitAt.lastIndex = number.index + number[0].length;
+      const suffix = unitAt.exec(text);
+      if (!suffix) return [];
+      const unit = /^k/i.test(suffix[1])
+        ? "km"
+        : /^mi/i.test(suffix[1])
+          ? "mile"
+          : suffix[1].toLowerCase().replace(/s$/, "");
+      return [
+        {
+          start: number.index,
+          end: unitAt.lastIndex,
+          distance: unit === "km" || unit === "mile",
+          key: `${Number(number[0].replace(/[, \u00a0\u202f]/g, ""))}:${unit}`,
+        },
+      ];
+    });
+  }
   const documentNumbers = new Set(
-    result.citations.flatMap((r) => quantities(r.excerpt)),
+    documents
+      ? documents.flatMap((document) =>
+          document.facts.flatMap((fact) =>
+            fact.km !== null &&
+            result.citations.some(
+              (citation) =>
+                citation.documentId === document.id &&
+                citation.page === fact.page &&
+                citation.excerpt === fact.excerpt,
+            )
+              ? [`${fact.km}:km`]
+              : [],
+          ),
+        )
+      : result.citations.flatMap((r) =>
+          quantities(r.excerpt).map((quantity) => quantity.key),
+        ),
   );
-  for (const clause of result.text.split(
+  // A bare number in an explicit odometer assertion has no attributable unit.
+  const labeledClaim =
+    /\b(?:odometer(?: reading)?|mileage)\s*(?:(?:is|was|reads?|shows?|of|at)\s+|[:=]\s*)?(?=\d)/gi;
+  const distanceStarts = new Set(
+    quantities(documentText)
+      .filter((item) => item.distance)
+      .map((item) => item.start),
+  );
+  if (
+    documents &&
+    [...documentText.matchAll(labeledClaim)].some(
+      (label) => !distanceStarts.has(label.index + label[0].length),
+    )
+  )
+    throw Error("Answer contains an unsupported interval or reading");
+  for (const clause of documentText.split(
     /(?:[;!?\n]|\.(?!\d)|\b(?:whereas|while|but)\b)/i,
   )) {
-    for (const m of clause.matchAll(quantityPattern)) {
-      const before = clause.slice(0, m.index);
-      const after = clause.slice(m.index! + m[0].length);
+    for (const quantity of quantities(clause)) {
+      const before = clause.slice(0, quantity.start);
+      const after = clause.slice(quantity.end);
       const interval =
-        /\b(?:every|each|per|interval|schedule|recommended|recommend|recommendation|due|replace|replacement|change|inspect|inspection|renew|routine|around)\b/i.test(
+        /\b(?:every|each|per|interval|schedule|recommended|recommend|recommendation|due|replace|replacement|change|inspect|inspection|renew|routine|around|lubricate|grease|repeat|repeated)\b/i.test(
           before,
         ) || /^\s*(?:service\s+)?intervals?\b/i.test(after);
       const vehicle =
@@ -143,13 +195,12 @@ export function validateGrounding(
         );
       // Explicit recommendations cannot borrow a number from a vehicle document,
       // even if that document is mentioned in the same clause.
-      const supported =
-        interval || !/^k/i.test(m[2])
-          ? maintenanceNumbers
-          : vehicle || !maintenance
-            ? documentNumbers
-            : new Set<string>();
-      if (!supported.has(key(m)))
+      if (
+        interval ||
+        !quantity.distance ||
+        (maintenance && !vehicle) ||
+        !documentNumbers.has(quantity.key)
+      )
         throw Error("Answer contains an unsupported interval or reading");
     }
   }
@@ -157,5 +208,6 @@ export function validateGrounding(
 }
 
 export function invalidateCaseReferences(caseId: string) {
-  for(const [id,request] of sources) if(request.caseId===caseId) sources.delete(id);
+  for (const [id, request] of sources)
+    if (request.caseId === caseId) sources.delete(id);
 }

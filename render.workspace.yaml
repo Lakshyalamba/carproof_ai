@@ -9,7 +9,7 @@ services:
     dockerfilePath: ./Dockerfile.workspace
     dockerContext: .
     autoDeployTrigger: "off"
-    healthCheckPath: /api/session
+    healthCheckPath: /api/ready
     envVars:
       - key: DEMO_MODE
         value: "false"

@@ -346,7 +346,10 @@ if (blockers.length) {
     });
     await closeDatabase();
   }
+  const { evaluateMaintenance } = await import("./evaluate-maintenance");
+  const adversarial = await evaluateMaintenance();
   const passed =
+    adversarial.passed === adversarial.total &&
     results.length === scenarios.length &&
     results.every((r) => r.result === "PASS");
   console.log(
@@ -357,6 +360,7 @@ if (blockers.length) {
         liveSuccess: !demoRequested && passed,
         ocr: "NOT VERIFIED",
         scenarios: results,
+        adversarial,
       },
       null,
       2,

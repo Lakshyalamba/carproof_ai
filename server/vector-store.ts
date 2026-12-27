@@ -3,21 +3,31 @@ import {
   embeddingModel,
   embeddingDimensions,
   maintenanceDataset,
+  type MaintenanceDataset,
 } from "./config";
 import type { Case } from "./domain";
-export function vehicleFilter(c: Case, variant = true) {
+export function vehicleFilter(
+  c: Case,
+  variant = true,
+  dataset: MaintenanceDataset = maintenanceDataset,
+) {
   return {
     make: c.make.trim(),
     model: c.model.trim(),
     year: c.year,
     ...(variant ? { variant: c.variant.trim() } : {}),
-    dataset: maintenanceDataset,
+    dataset,
     embeddingModel,
     embeddingDimensions,
   };
 }
 export type VehicleFilter = ReturnType<typeof vehicleFilter>;
-export function vectorQuery(c: Case, vector: number[]) {
+export function vectorQuery(
+  c: Case,
+  vector: number[],
+  dataset: MaintenanceDataset = maintenanceDataset,
+) {
+  const filter = vehicleFilter(c, true, dataset);
   return {
     text: `WITH scoped AS MATERIALIZED (
  SELECT payload,embedding FROM carproof_eval.maintenance_passages
@@ -25,13 +35,13 @@ export function vectorQuery(c: Case, vector: number[]) {
  AND variant=$5 AND embedding_model=$6 AND embedding_dimensions=$7
  ) SELECT payload FROM scoped ORDER BY embedding <=> $8::vector LIMIT 4`,
     values: [
-      maintenanceDataset,
-      c.make.trim(),
-      c.model.trim(),
-      c.year,
-      c.variant.trim(),
-      embeddingModel,
-      embeddingDimensions,
+      filter.dataset,
+      filter.make,
+      filter.model,
+      filter.year,
+      filter.variant,
+      filter.embeddingModel,
+      filter.embeddingDimensions,
       JSON.stringify(vector),
     ],
   };

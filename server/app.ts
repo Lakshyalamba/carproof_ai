@@ -1,9 +1,13 @@
 import "dotenv/config";
 import { publicDemo } from "./portfolio";
 import express from "express";
-import multer from "multer";
+import { apiError } from "./api-errors";
+import { limits, admitDemoJob, admitTransfer } from "./pdf-resources";
+import { inspectPdf } from "./pdf-parser";
+import { PdfError, invalidDocument } from "./pdf-limits";
+import { displayName, uploadPdf } from "./pdf-upload";
 import { randomUUID } from "node:crypto";
-import { readFile, unlink, mkdir } from "node:fs/promises";
+import { unlink, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { storePdf, readPdf } from "./document-storage";
 import { z } from "zod";
@@ -20,8 +24,16 @@ import {
   updateDocument,
   caseTransaction,
 } from "./store";
-import { FactSchema, findings } from "./domain";
+import { type Case, type Doc, FactSchema, findings } from "./domain";
 import { extract } from "./providers";
+import { PurchasePlanSchema } from "./purchase-plan";
+import { serviceRecords } from "./service-planning";
+import {
+  ComparisonIds,
+  compareOwnedCases,
+  investigationExport,
+} from "./buyer-decision";
+import { investigateVehicle } from "./vehicle-intelligence";
 import { normalizeFact, MAX_PDF_PAGES } from "./document-extraction";
 import { answer, search } from "./agent";
 import {
@@ -46,6 +58,36 @@ import { GenerationFailure } from "./generation-retry";
 import { useQuota, UsageError, type ExtractionLease } from "./usage";
 import { resolveReference } from "./reference-citations";
 await mkdir("uploads", { recursive: true });
+// Only the report route checks evidence freshness before returning guidance.
+function caseSummary({
+  buyerReport,
+  purchasePlan: _plan,
+  serviceConfirmations: _confirmations,
+  ...vehicle
+}: Case) {
+  return buyerReport
+    ? { ...vehicle, buyerReport: { progress: buyerReport.progress } }
+    : vehicle;
+}
+function documentView({ file: _file, error, job, ...d }: Doc) {
+  return {
+    ...d,
+    ...(error === invalidDocument ? { retryable: false } : {}),
+    ...(error ? { error: safeJobError(error) } : {}),
+    ...(job ? { job: { ...job, error: safeJobError(job.error) } } : {}),
+  };
+}
+function safeJobError(message?: string) {
+  if (!message) return;
+  return [
+    "Daily extraction limit reached. Queued until 00:00 UTC.",
+    "Document provider temporarily unavailable. Automatic retry queued.",
+    invalidDocument,
+  ].includes(message)
+    ? message
+    : "Document processing failed. Check the original PDF before retrying.";
+}
+
 export function createApp(
   options: {
     live?: boolean;
@@ -61,7 +103,15 @@ export function createApp(
   const reportStore = options.reportStore || { read, update: updateOwnedCase };
   const app = express();
   if (process.env.TRUST_PROXY_HOPS === "1") app.set("trust proxy", 1);
-  app.use(express.json({ limit: "100kb" }));
+  app.get("/api/live", (_req, res) => res.json({ live: true }));
+  app.get("/api/ready", (_req, res) => {
+    const ready = app.locals.ready === true;
+    res
+      .set("Cache-Control", "no-store")
+      .status(ready ? 200 : 503)
+      .json({ ready });
+  });
+  app.use(express.json({ limit: limits.jsonBytes, inflate: false }));
   // Public demo has no mutable workspace, auth proxy, uploads or saved answers.
   app.use("/api", (req, res, next) => {
     if (
@@ -85,29 +135,39 @@ export function createApp(
     options.verifySession,
     options.authProxy,
   );
-  const upload = multer({
-    dest: "uploads",
-    limits: { fileSize: 10 * 1024 * 1024, files: 1 },
-    fileFilter: (_req, file, cb) =>
-      cb(
-        null,
-        file.mimetype === "application/pdf" &&
-          file.originalname.toLowerCase().endsWith(".pdf"),
-      ),
-  });
-  const demoJobs = new Set<string>();
-  async function processDemoDoc(id: string, lease: ExtractionLease) {
-    demoJobs.add(id);
+  const transfer: express.RequestHandler = (_req, res, next) => {
+    const release = admitTransfer();
+    res.locals.releaseTransfer = release;
+    res.once("close", () => {
+      if (!res.locals.handlingBytes) release();
+    });
+    res.once("finish", release);
+    next();
+  };
+  const demoJobs = new Map<
+    string,
+    { caseId: string; controller: AbortController }
+  >();
+  async function processDemoDoc(
+    id: string,
+    caseId: string,
+    lease: ExtractionLease,
+    release: () => void,
+  ) {
+    const controller = new AbortController();
+    demoJobs.set(id, { caseId, controller });
     try {
       const d = await readDocument(id);
       if (!d) return;
-      if (!(await lease.active())) return;
+      if (controller.signal.aborted || !(await lease.active())) return;
       if (performance.now() >= lease.deadlineAt)
         throw new GenerationFailure(504, 0, 0, true, true);
       const facts = await (options.extractDocument || extract)(d.file, {
         deadlineAt: lease.deadlineAt,
+        isActive: async () => !!(await readDocument(id)),
+        signal: controller.signal,
       });
-      if (!(await lease.active())) return;
+      if (controller.signal.aborted || !(await lease.active())) return;
       await updateDocument(id, (x) => {
         x.facts = facts;
         x.status = facts.some((f) => f.reviewReasons?.length)
@@ -116,17 +176,24 @@ export function createApp(
         delete x.error;
       });
     } catch (e) {
-      if (!(await lease.active().catch(() => false))) return;
+      if (
+        controller.signal.aborted ||
+        !(await lease.active().catch(() => false))
+      )
+        return;
       await updateDocument(id, (d) => {
         d.status = "failed";
         d.error =
-          e instanceof GenerationFailure && e.deadlineExceeded
-            ? "Document processing time limit reached. Retry extraction or upload a shorter PDF."
-            : (e as { status?: number }).status
-              ? `Document provider unavailable (HTTP ${(e as { status: number }).status}). Retry this document.`
-              : "Document extraction failed validation. Check the source PDF and retry.";
+          e instanceof PdfError && e.status < 500
+            ? invalidDocument
+            : e instanceof GenerationFailure && e.deadlineExceeded
+              ? "Document processing time limit reached. Retry extraction or upload a shorter PDF."
+              : (e as { status?: number }).status
+                ? `Document provider unavailable (HTTP ${(e as { status: number }).status}). Retry this document.`
+                : "Document extraction failed validation. Check the source PDF and retry.";
       });
     } finally {
+      release();
       demoJobs.delete(id);
       await lease.release().catch(() => {});
     }
@@ -135,7 +202,7 @@ export function createApp(
     res.json({
       executionMode: demo ? "demo" : "live",
       publicDemo,
-      blockers: configurationBlockers(),
+      configured: demo || !configurationBlockers().length,
       embeddingModel,
       embeddingDimensions,
       ocrConfigured: !!process.env.OCR_URL,
@@ -243,10 +310,8 @@ export function createApp(
   app.get("/api/cases", async (req, res) => {
     const state = await read(undefined, req.query.summary === "1");
     res.json({
-      cases: state.cases,
-      documents: state.documents.map(
-        ({ file: _file, ...document }) => document,
-      ),
+      cases: state.cases.map(caseSummary),
+      documents: state.documents.map(documentView),
       mode: demo ? "Demo mode · synthetic fixtures" : "Live integrations",
     });
   });
@@ -267,6 +332,74 @@ export function createApp(
     await createCase(c);
     res.status(201).json(c);
   });
+  app.get("/api/cases/compare", async (req, res) => {
+    if (publicDemo) {
+      res.sendStatus(404);
+      return;
+    }
+    const ids = ComparisonIds.parse(
+      typeof req.query.ids === "string" ? req.query.ids.split(",") : [],
+    );
+    const state = await read(ids);
+    res
+      .set("Cache-Control", "no-store")
+      .json(
+        compareOwnedCases(
+          ids,
+          state.cases,
+          state.documents,
+          workspaceOwner(),
+          demo,
+        ),
+      );
+  });
+  app.put("/api/cases/:id/purchase-plan", async (req, res) => {
+    const value = PurchasePlanSchema.parse(req.body);
+    await updateOwnedCase(req.params.id as string, (c) => {
+      c.purchasePlan = value;
+    });
+    res.json({ ok: true });
+  });
+  app.put(
+    "/api/cases/:id/service-confirmations/:recordId",
+    async (req, res) => {
+      const { confirmed } = z
+        .strictObject({ confirmed: z.boolean() })
+        .parse(req.body);
+      await updateOwnedCase(req.params.id as string, (c, docs) => {
+        const available = serviceRecords(c, docs);
+        const id = req.params.recordId as string;
+        if (!available.some((record) => record.id === id))
+          throw Object.assign(Error("Service evidence not found"), {
+            status: 404,
+          });
+        const ids = new Set(available.map((record) => record.id));
+        const existing = new Set(
+          c.serviceConfirmations?.filter((key) => ids.has(key)),
+        );
+        if (confirmed) existing.add(id);
+        else existing.delete(id);
+        if (existing.size > 100)
+          throw Object.assign(Error("Service confirmation limit reached"), {
+            status: 400,
+          });
+        c.serviceConfirmations = [...existing];
+      });
+      res.json({ ok: true });
+    },
+  );
+  app.get("/api/cases/:id/export", async (req, res) => {
+    const state = await read(req.params.id as string);
+    const c = requireOwnedCase(
+      state.cases,
+      req.params.id as string,
+      workspaceOwner(),
+    );
+    res
+      .set("Cache-Control", "no-store")
+      .attachment("carproof-investigation.json")
+      .json(investigationExport(c, state.documents, demo));
+  });
   app.get("/api/cases/:id", async (req, res) => {
     const s = await read(req.params.id as string),
       c = s.cases.find((c) => c.id === req.params.id);
@@ -275,10 +408,15 @@ export function createApp(
       return;
     }
     const documents = s.documents.filter((d) => d.caseId === c.id);
+    const baseline = findings(documents);
     res.json({
-      case: c,
-      documents,
-      findings: findings(documents),
+      case: caseSummary(c),
+      documents: documents.map(documentView),
+      findings: baseline,
+      intelligence: investigateVehicle(c, documents, demo, baseline),
+      ...(!publicDemo && c.purchasePlan
+        ? { purchasePlan: c.purchasePlan }
+        : {}),
       evidenceVersion: evidenceVersion(c, documents),
     });
   });
@@ -299,74 +437,79 @@ export function createApp(
       });
       next();
     },
-    upload.single("file"),
+    transfer,
+    uploadPdf,
     async (req, res) => {
-      if (!req.file) throw Error("Choose a PDF of at most 10 MB");
-      if (
-        !(await read(req.params.id as string)).cases.some(
-          (c) => c.id === req.params.id,
-        )
-      ) {
-        await unlink(req.file.path);
-        throw Object.assign(Error("Case not found"), { status: 404 });
-      }
-      if (
-        !(await (res.locals.extractionLease as ExtractionLease).active()) ||
-        performance.now() >= res.locals.extractionLease.deadlineAt
-      ) {
-        await unlink(req.file.path).catch(() => {});
-        throw new UsageError(
-          "Upload reservation expired. Please upload the PDF again.",
-          1,
+      if (!req.file) throw new PdfError("PDF_TYPE");
+      const lease = res.locals.extractionLease as ExtractionLease;
+      const kind = z
+        .enum(["listing", "service", "inspection"])
+        .parse(req.body.kind);
+      res.locals.handlingBytes = true;
+      try {
+        const bytes = req.file.buffer;
+        const controller = new AbortController();
+        res.once("close", () => controller.abort());
+        await inspectPdf(bytes, { signal: controller.signal });
+        requireOwnedCase(
+          (await read(req.params.id as string)).cases,
+          req.params.id as string,
+          workspaceOwner(),
         );
-      }
-      const bytes = await readFile(req.file.path);
-      if (bytes.subarray(0, 5).toString() !== "%PDF-") {
-        await unlink(req.file.path);
-        throw Error("File does not contain a PDF header");
-      }
-      let kind: "listing" | "service" | "inspection";
-      let file: string;
-      try {
-        kind = z
-          .enum(["listing", "service", "inspection"])
-          .parse(req.body.kind);
-        file = await storePdf(bytes, req.file.path, stageOriginal);
-      } catch (error) {
-        await unlink(req.file.path);
-        throw error;
-      }
-      const d = {
-        id: res.locals.documentId as string,
-        caseId: req.params.id as string,
-        name: req.file.originalname,
-        kind,
-        status: "processing",
-        facts: [],
-        file,
-      };
-      try {
-        if (demo) await mutate((s) => s.documents.push(d));
-        else {
-          await addDocument(d, workspaceOwner());
-          notifyWorkers();
+        if (!(await lease.active()) || performance.now() >= lease.deadlineAt)
+          throw new UsageError(
+            "Upload reservation expired. Please upload the PDF again.",
+            1,
+          );
+        controller.signal.throwIfAborted();
+        const release = demo ? admitDemoJob() : () => {};
+        let file: string;
+        try {
+          file = await storePdf(
+            bytes,
+            "uploads/" + randomUUID() + ".pdf",
+            stageOriginal,
+          );
+        } catch (error) {
+          release();
+          throw error;
         }
-      } catch (error) {
-        // COMMIT acknowledgement can be lost after a successful commit. Never
-        // delete an original here: the durable cleanup intent checks attachment.
-        if (demo || file.startsWith("s3://"))
-          await unlink(req.file.path).catch(() => {});
-        throw error;
+        const d = {
+          id: res.locals.documentId as string,
+          caseId: req.params.id as string,
+          name: displayName(req.file.originalname),
+          kind,
+          status: "processing",
+          facts: [],
+          file,
+        };
+        try {
+          if (demo) await mutate((s) => s.documents.push(d));
+          else {
+            await addDocument(d, workspaceOwner());
+            notifyWorkers();
+          }
+        } catch (error) {
+          // COMMIT acknowledgement can be lost after a successful commit. Never
+          // delete an original here: the durable cleanup intent checks attachment.
+          release();
+          if (demo) await unlink(file).catch(() => {});
+          throw error;
+        }
+
+        res.locals.processingStarted = true;
+        if (demo)
+          void processDemoDoc(d.id, d.caseId, lease, release).catch(() => {});
+        res.status(202).json(documentView(d));
+      } finally {
+        res.locals.releaseTransfer();
       }
-      if (file.startsWith("s3://")) await unlink(req.file.path).catch(() => {});
-      res.locals.processingStarted = true;
-      if (demo)
-        void processDemoDoc(d.id, res.locals.extractionLease).catch(() => {});
-      res.status(202).json(d);
     },
   );
   app.delete("/api/cases/:id", async (req, res) => {
     await deleteOwned(req.params.id as string);
+    for (const job of demoJobs.values())
+      if (job.caseId === req.params.id) job.controller.abort();
     notifyWorkers();
     res.status(202).json({
       deleted: true,
@@ -375,6 +518,7 @@ export function createApp(
   });
   app.delete("/api/documents/:id", async (req, res) => {
     await deleteDocument(req.params.id as string);
+    demoJobs.get(req.params.id as string)?.controller.abort();
     notifyWorkers();
     res.status(202).json({
       deleted: true,
@@ -416,20 +560,28 @@ export function createApp(
       'SELECT d.id AS "documentId",d.case_id AS "caseId",d.payload->>\'status\' AS status,j.state,j.attempts,j.max_attempts AS "maxAttempts",j.available_at AS "retryAt",j.error FROM app_documents d JOIN app_cases c ON c.id=d.case_id LEFT JOIN extraction_jobs j ON j.document_id=d.id WHERE d.id=ANY($1::text[]) AND c.owner_id=$2 AND c.deleted_at IS NULL AND d.deleted_at IS NULL',
       [ids, workspaceOwner()],
     );
-    res.json(rows.rows);
+    res.json(rows.rows.map((r) => ({ ...r, error: safeJobError(r.error) })));
   });
-  app.get("/api/documents/:id/file", async (req, res) => {
+  app.get("/api/documents/:id/file", transfer, async (req, res) => {
     const d = await readDocument(req.params.id as string);
     if (!d) {
       res.sendStatus(404);
       return;
     }
-    const bytes = await readPdf(d.file);
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    if (res.destroyed) return;
+    const bytes = await readPdf(d.file, controller.signal);
+    await inspectPdf(bytes, { signal: controller.signal });
     if (!(await readDocument(d.id))) {
       res.sendStatus(404);
       return;
     }
-    res.type("pdf").set("Content-Disposition", "inline").send(bytes);
+    res
+      .type("pdf")
+      .set("Content-Disposition", "inline")
+      .set("X-Content-Type-Options", "nosniff")
+      .send(bytes);
   });
   app.post("/api/documents/:id/retry", async (req, res) => {
     const id = req.params.id as string;
@@ -443,8 +595,11 @@ export function createApp(
         ),
         { status: 409 },
       );
+    if (document.error === invalidDocument) throw new PdfError("PDF_INVALID");
     const lease = await quota(["extractions"], id);
+    let release = () => {};
     try {
+      if (demo) release = admitDemoJob();
       if (demo)
         await updateDocument(id, (d) => {
           if (demoJobs.has(id))
@@ -458,15 +613,20 @@ export function createApp(
           enqueueExtraction(client, document, workspaceOwner(), true),
         );
     } catch (error) {
+      release();
       await lease.release().catch(() => {});
       throw error;
     }
-    if (demo) void processDemoDoc(id, lease).catch(() => {});
+    if (demo)
+      void processDemoDoc(id, document.caseId, lease, release).catch(() => {});
     else notifyWorkers();
     res.json({ status: "processing" });
   });
   app.patch("/api/documents/:id/facts/:index", async (req, res) => {
-    const fact = FactSchema.parse(req.body);
+    const fact = FactSchema.omit({
+      mileageProvenance: true,
+      corrected: true,
+    }).parse(req.body);
     await updateDocument(req.params.id as string, (d) => {
       if (d.status === "processing")
         throw Object.assign(
@@ -484,6 +644,14 @@ export function createApp(
         extractionMethod: old.extractionMethod,
         reviewReasons: old.reviewReasons,
         corrected: true,
+        mileageProvenance:
+          fact.km === null
+            ? undefined
+            : fact.km !== old.km ||
+                fact.date !== old.date ||
+                !old.mileageProvenance
+              ? "buyer"
+              : old.mileageProvenance,
       });
       if (d.status === "ready" || d.status === "review")
         d.status = d.facts.some((f) => f.reviewReasons?.length)
@@ -535,25 +703,7 @@ export function createApp(
   app.get(["/demo", "/demo/"], (_req, res) =>
     res.sendFile(path.resolve("dist/index.html")),
   );
-  app.use(
-    (
-      err: any,
-      _req: express.Request,
-      res: express.Response,
-      _next: express.NextFunction,
-    ) => {
-      if (err instanceof UsageError)
-        res.set("Retry-After", String(err.retryAfter));
-      res
-        .status(
-          [401, 403, 404, 409, 413, 429, 503].includes(err.status)
-            ? err.status
-            : 400,
-        )
-        .json({ error: err.message || "Request failed" });
-    },
-  );
-
+  app.use(apiError);
   return app;
 }
 export const app = createApp();

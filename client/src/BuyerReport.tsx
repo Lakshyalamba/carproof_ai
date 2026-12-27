@@ -1,3 +1,10 @@
+import { ReportEvidence } from "./ReportEvidence";
+import { formatMoney, PurchasePlanner } from "./PurchasePlanner";
+import {
+  summarizePurchase,
+  type PurchasePlan,
+} from "../../server/purchase-money";
+import type { VehicleIntelligence } from "../../server/vehicle-intelligence";
 import { createPoller } from "./polling";
 import React, { useEffect, useState, useRef } from "react";
 import type { Citation } from "../../server/domain";
@@ -91,6 +98,9 @@ export function BuyerReport({
   onCitation,
   onReference,
   onInvestigation,
+  analysis,
+  purchasePlan,
+  onPlanSave,
 }: {
   caseId: string;
   revision?: string;
@@ -98,7 +108,13 @@ export function BuyerReport({
   onCitation: (citation: Citation) => void;
   onReference: (url: string) => void;
   onInvestigation: () => void;
+  analysis?: VehicleIntelligence;
+  purchasePlan?: PurchasePlan;
+  onPlanSave: () => void;
 }) {
+  const [includeCost, setIncludeCost] = useState(false);
+  const [generatedOn] = useState(() => new Date().toISOString().slice(0, 10));
+  const purchase = summarizePurchase(purchasePlan);
   const [printPreview, setPrintPreview] = useState(false);
   const [report, setReport] = useState<Report | null>(null),
     [error, setError] = useState("");
@@ -109,7 +125,9 @@ export function BuyerReport({
       visible: () => !document.hidden,
       run: async (_full, signal) => {
         try {
-          const value = await api(`/cases/${caseId}/report`, { signal });
+          const value = await api<Report>(`/cases/${caseId}/report`, {
+            signal,
+          });
           if (active && !signal.aborted) {
             setReport(value);
             setError("");
@@ -162,6 +180,12 @@ export function BuyerReport({
           {printPreview && (
             <button onClick={() => window.print()}>Print / save PDF</button>
           )}
+          <a
+            className="button secondary"
+            href={`/api/cases/${encodeURIComponent(caseId)}/export`}
+          >
+            Export investigation JSON
+          </a>
         </div>
       </div>
       <div className="report-identity print-only">
@@ -170,6 +194,7 @@ export function BuyerReport({
           {vehicle.variant || "Variant unconfirmed"}
         </p>
         <p>{vehicle.name}</p>
+        <p>Report generated {generatedOn}</p>
       </div>
       <p className="report-intro">
         Resolve these questions before you pay. Confirm the documents and
@@ -295,6 +320,53 @@ export function BuyerReport({
           ))}
         </ul>
       </section>
+      {analysis && (
+        <ReportEvidence
+          data={analysis}
+          documents={report.documents}
+          onCitation={onCitation}
+        />
+      )}
+      {!readOnly && (
+        <>
+          <PurchasePlanner
+            key={caseId}
+            caseId={caseId}
+            saved={purchasePlan}
+            onSave={onPlanSave}
+          />
+          {purchase && (
+            <label className="checkline no-print">
+              <input
+                type="checkbox"
+                checked={includeCost}
+                onChange={(event) => setIncludeCost(event.target.checked)}
+              />
+              Include saved cost summary in print
+            </label>
+          )}
+          {includeCost && purchase && (
+            <section className="report-cost-summary">
+              <h3>Buyer-entered estimates</h3>
+              {purchase.askingMinor !== null && (
+                <p>
+                  Asking price:{" "}
+                  {formatMoney(purchase.askingMinor, purchase.currency)}
+                </p>
+              )}
+              <p>
+                Entered extras:{" "}
+                {formatMoney(purchase.extrasMinor, purchase.currency)}
+              </p>
+              <p>
+                {purchase.totalMinor !== null
+                  ? `Estimated purchase budget: ${formatMoney(purchase.totalMinor, purchase.currency)}`
+                  : "Purchase price missing. Total budget unavailable."}
+              </p>
+            </section>
+          )}
+        </>
+      )}
       {report.maintenance && (
         <p>
           Maintenance evidence saved{" "}
@@ -308,6 +380,7 @@ export function BuyerReport({
       <p className="print-disclaimer">
         Private notes and uploaded PDF pages are excluded from printing. Sources
         are listed by document name and original page or maintenance section.
+        Cost estimates are excluded unless you choose to print them.
       </p>
     </section>
   );

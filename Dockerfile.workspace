@@ -6,7 +6,7 @@ COPY client ./client
 COPY server ./server
 COPY scripts ./scripts
 COPY migrations ./migrations
-COPY data/reference.json data/parts.json ./data/
+COPY data/reference.json data/parts.json data/maintenance-pilot.json ./data/
 COPY tsconfig.json vite.config.ts ./
 RUN npm run build
 

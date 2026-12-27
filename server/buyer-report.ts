@@ -1,9 +1,14 @@
+import {
+  applicable,
+  maintenanceText,
+  maintenanceVersion,
+} from "./maintenance-grounding";
+import { vehicleEvidence } from "./vehicle-evidence";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   ReferenceSchema,
   findings,
-  matches,
   type Case,
   type Doc,
   type Citation,
@@ -18,6 +23,7 @@ export type ReportProgress = {
   updatedAt: string;
 };
 export type MaintenanceSnapshot = {
+  maintenanceVersion?: number;
   text: string;
   mode: string;
   executionMode: string;
@@ -71,9 +77,13 @@ export function requireOwnedCase(cases: Case[], id: string, owner: string) {
   if (!c) throw Object.assign(Error("Case not found"), { status: 404 });
   return c;
 }
-export function buildBuyerReport(c: Case, docs: Doc[]) {
+export function buildBuyerReport(
+  c: Case,
+  docs: Doc[],
+  analysis = vehicleEvidence(c.id, docs),
+  rules = findings(docs),
+) {
   const version = evidenceVersion(c, docs);
-  const rules = findings(docs);
   const items: ReportItem[] = [];
   function add(
     key: string,
@@ -113,11 +123,24 @@ export function buildBuyerReport(c: Case, docs: Doc[]) {
       needsReview: !!saved?.addressed && saved.fingerprint !== fingerprint,
     });
   }
+  const pageKey = (f: (typeof rules)[number]) =>
+    f.title +
+    ":" +
+    f.citations.map((ct) => `${ct.documentId}:${ct.page}`).join(",");
+  const repeatedKeys = new Map<string, number>();
+  for (const finding of rules) {
+    const key = pageKey(finding);
+    repeatedKeys.set(key, (repeatedKeys.get(key) ?? 0) + 1);
+  }
+  const included = new Set<string>();
   for (const f of rules) {
+    const base = pageKey(f);
     const key =
-      f.title +
-      ":" +
-      f.citations.map((ct) => `${ct.documentId}:${ct.page}`).join(",");
+      (repeatedKeys.get(base) ?? 0) > 1
+        ? base + ":" + hash([f.detail, f.citations])
+        : base;
+    if (included.has(key)) continue;
+    included.add(key);
     let action =
       f.title === "Service history is missing evidence"
         ? "Please provide dated service invoices or the service book showing the work completed, mileage and vehicle identifier."
@@ -143,6 +166,28 @@ export function buildBuyerReport(c: Case, docs: Doc[]) {
       f.detail,
       action,
       f.citations,
+    );
+  }
+  const priorIdentityReview = rules.some(
+    (f) => f.title === "Vehicle identity needs review",
+  );
+  for (const concern of analysis.concerns) {
+    if (
+      concern.rule === "identity-missing" ||
+      (concern.rule === "identity-conflict" && priorIdentityReview)
+    )
+      continue;
+    add(
+      concern.id,
+      concern.rule === "same-day-mileage" ||
+        concern.rule === "identity-conflict"
+        ? "discrepancy"
+        : "missing evidence",
+      "review",
+      concern.title,
+      concern.detail,
+      concern.action,
+      concern.citations,
     );
   }
   const readable = docs.filter(
@@ -212,7 +257,9 @@ export function buildBuyerReport(c: Case, docs: Doc[]) {
   const fresh =
     !!m &&
     m.evidenceVersion === version &&
-    m.references.every((r) => matches(r, c));
+    m.maintenanceVersion === maintenanceVersion &&
+    m.references.length > 0 &&
+    m.references.every((r) => applicable(r, c));
   if (fresh) {
     const refs = m.references.map((r) => ({
       ...r,
@@ -237,7 +284,7 @@ export function buildBuyerReport(c: Case, docs: Doc[]) {
         ? "Refresh maintenance guidance"
         : "Check the matching maintenance schedule",
       m
-        ? "Evidence or vehicle details changed since the saved maintenance answer. Its earlier intervals are not shown."
+        ? "Evidence, vehicle details or validation rules changed since the saved maintenance answer. Its earlier intervals are not shown."
         : "No current grounded maintenance answer has been saved for this evidence. Documented service work does not establish complete service history.",
       variantConfirmed
         ? "Ask a maintenance question in the investigation view to check matching references, then ask the seller for invoices confirming the work completed."
@@ -322,10 +369,12 @@ export function captureMaintenance(c: Case, docs: Doc[], result: any) {
     result.references.map((r: unknown) => ReferenceSchema.parse(r)),
     citations,
     true,
+    docs,
   );
   c.buyerReport ||= { progress: {} };
   c.buyerReport.maintenance = {
-    text: parsed.text,
+    text: maintenanceText(references),
+    maintenanceVersion,
     mode: result.mode,
     executionMode: result.executionMode,
     capturedAt: new Date().toISOString(),

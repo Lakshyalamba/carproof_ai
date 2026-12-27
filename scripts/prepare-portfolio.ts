@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, readdir, writeFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, mkdir, readdir, writeFile, rm, readFile } from "node:fs/promises";
 import path from "node:path";
 import { createScanFixtures } from "./scan-fixtures";
+import { portfolioAssets } from "../server/portfolio-assets";
 const target = "release/portfolio";
+const staticFiles = await portfolioAssets();
 // Explicit allowlist: never copy .env*, uploads/, local stores, accounts or work/.
 await rm(target, { recursive: true, force: true });
 await mkdir(`${target}/server`, { recursive: true });
@@ -88,7 +91,9 @@ for (const file of ["reference.json", "parts.json"])
   await cp(`data/${file}`, `${target}/data/${file}`);
 for (const file of ["package.json", "package-lock.json"])
   await cp(file, `${target}/${file}`);
-await cp("dist", `${target}/dist`, { recursive: true });
+await mkdir(`${target}/dist/assets`, { recursive: true });
+for (const file of staticFiles)
+  await cp(`dist/${file}`, `${target}/dist/${file}`);
 await writeFile(
   `${target}/START.txt`,
   "npm ci --include=dev\nPUBLIC_DEMO=true DEMO_MODE=true HOST=0.0.0.0 PORT=3001 npm start\nNo credentials, database, local uploads or environment files are required. Serve this Node service behind HTTPS. Keep the private workspace on a separate origin/service.\n",
@@ -108,10 +113,16 @@ if (
   )
 )
   throw Error("Unsafe artifact inventory");
+const sha256: Record<string, string> = {};
+for (const file of inventory)
+  if (!file.startsWith("server/") && !file.startsWith("package"))
+    sha256[file] = createHash("sha256")
+      .update(await readFile(path.join(target, file)))
+      .digest("hex");
 await writeFile(
   `${target}/manifest.json`,
   JSON.stringify(
-    { synthetic: true, readOnly: true, files: inventory },
+    { synthetic: true, readOnly: true, files: inventory, sha256 },
     null,
     2,
   ),

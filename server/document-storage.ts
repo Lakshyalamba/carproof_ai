@@ -1,4 +1,7 @@
-import { readFile, unlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import { PdfError } from "./pdf-limits";
+import { boundedBytes, limits } from "./pdf-resources";
+import { open, writeFile, unlink } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
   S3Client,
@@ -8,7 +11,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { publicDemo } from "./portfolio";
 import { workspaceOwner } from "./workspace";
-export const MAX_PDF_BYTES = 10 * 1024 * 1024;
+export const MAX_PDF_BYTES = limits.bytes;
 export function remotePdfStorage() {
   return (
     !publicDemo &&
@@ -33,8 +36,16 @@ export async function storePdf(
   localPath: string,
   intent?: (file: string) => Promise<void>,
 ) {
+  if (bytes.length > MAX_PDF_BYTES) throw new PdfError("PDF_TOO_LARGE");
   if (!remotePdfStorage()) {
     await intent?.(localPath);
+    try {
+      await writeFile(localPath, bytes, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST")
+        await unlink(localPath).catch(() => {});
+      throw new PdfError("PDF_STORAGE");
+    }
     return localPath;
   }
   const bucket = process.env.PDF_STORAGE_BUCKET;
@@ -47,7 +58,7 @@ export async function storePdf(
     throw Object.assign(Error("Private PDF storage is not configured"), {
       status: 503,
     });
-  if (bytes.length > MAX_PDF_BYTES) throw Error("PDF exceeds upload limit");
+
   const owner = createHash("sha256").update(workspaceOwner()).digest("hex");
   const file = `s3://${bucket}/${owner}/${randomUUID()}.pdf`;
   await intent?.(file);
@@ -74,24 +85,53 @@ export async function storePdf(
 }
 // Call only after ownership has been checked by the document/case boundary.
 // Local paths remain supported for existing local documents and synthetic demos.
-export async function readPdf(file: string): Promise<Buffer> {
-  if (!file.startsWith("s3://")) return readFile(file);
-  if (!remotePdfStorage()) throw Error("Remote PDF storage is not enabled");
-  const s3 = client();
+export async function readPdf(
+  file: string,
+  parent?: AbortSignal,
+): Promise<Buffer> {
+  const timer = AbortSignal.timeout(limits.readMs);
+  const signal = parent ? AbortSignal.any([timer, parent]) : timer;
+  let s3: S3Client | undefined;
   try {
-    const response = await s3.send(new GetObjectCommand(location(file)));
-    if (!response.Body || (response.ContentLength || 0) > MAX_PDF_BYTES)
-      throw Error("Invalid PDF object");
-    const bytes = Buffer.from(await response.Body.transformToByteArray());
-    if (bytes.length > MAX_PDF_BYTES) throw Error("Invalid PDF object");
-    return bytes;
-  } catch {
-    throw Object.assign(
-      Error("Original PDF is temporarily unavailable. Retry the source page."),
-      { status: 503 },
+    if (!file.startsWith("s3://")) {
+      signal.throwIfAborted();
+      const handle = await open(
+        file,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      try {
+        const info = await handle.stat();
+        if (!info.isFile()) throw new PdfError("PDF_INVALID");
+        if (info.size > MAX_PDF_BYTES) throw new PdfError("PDF_TOO_LARGE");
+        signal.throwIfAborted();
+        return await boundedBytes(
+          handle.createReadStream({ signal, autoClose: false }),
+          MAX_PDF_BYTES,
+          info.size,
+          signal,
+        );
+      } finally {
+        await handle.close();
+      }
+    }
+    if (!remotePdfStorage()) throw new PdfError("PDF_STORAGE");
+    s3 = client();
+    const response = await s3.send(new GetObjectCommand(location(file)), {
+      abortSignal: signal,
+    });
+    if (!response.Body || !(Symbol.asyncIterator in response.Body))
+      throw new PdfError("PDF_STORAGE");
+    return await boundedBytes(
+      response.Body,
+      MAX_PDF_BYTES,
+      response.ContentLength,
+      signal,
     );
+  } catch (error) {
+    if (error instanceof PdfError) throw error;
+    throw new PdfError(parent?.aborted ? "PDF_CANCELLED" : "PDF_STORAGE");
   } finally {
-    s3.destroy();
+    s3?.destroy();
   }
 }
 export async function removeUncommittedPdf(

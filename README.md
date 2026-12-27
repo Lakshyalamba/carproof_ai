@@ -1,14 +1,61 @@
 # CarProof AI
 
-## Live deployments
+## Earlier hosted releases
 
 **Private app:** [Sign in or create your private workspace](https://carproof-ai-app.onrender.com/).
 
 **Public read-only demo:** [Open the sample mileage investigation](https://carproof-ai-demo.onrender.com/demo?case=mileage). Hosted on Render Free; the first request after inactivity can take about a minute.
 
-An evidence-first investigation workspace for used-car buyers. React/TypeScript/Vite UI, Express backend, Google Gemini extraction and tool-calling Q&A, Neon PostgreSQL persistence and pgvector retrieval. Original document/page citations, deterministic mileage checks and the credential-free demo remain intact.
+CarProof AI helps used-car buyers reconcile listings and service records before paying. It extracts evidence from text and scanned PDFs, shows dated odometer history, opens original source pages, and turns unresolved findings into seller questions. Private workspaces add vehicle comparison, buyer-entered purchase budgets, and printable or JSON reports. The portfolio demo is read-only and runs on synthetic fixtures without credentials.
 
-## Current verification — 2026-12-11
+## Run the portfolio demo locally
+
+Use Node 24.24.0 and run these commands from a clean checkout.
+
+```bash
+npm ci
+npm run build:portfolio
+PORT=3005 npm run preview:portfolio
+```
+
+Open the [mileage case](http://127.0.0.1:3005/demo?case=mileage). The hosted links above point to earlier builds. For production status and verification, see the [development summary](docs/PROJECT_DEVELOPMENT_SUMMARY.md) and [staging readiness](docs/STAGING_AND_RELEASE_READINESS.md).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Browser["React + TypeScript + Vite"] --> API["Express API"]
+  Browser -. lazy PDF preview .-> Viewer["PDF.js bundled viewer and worker"]
+  Viewer --> API
+  API --> Auth["Neon Managed Auth session"]
+  API --> DB["Neon PostgreSQL: cases, jobs, facts, reports, quotas, pgvector"]
+  API --> Originals["Authorized originals: local filesystem or private object storage"]
+  API --> Worker["Leased PostgreSQL extraction worker"]
+  Worker --> DB
+  Worker --> Originals
+  Worker --> Gemini["Gemini generation and embeddings"]
+  API --> Gemini
+  API -. portfolio mode .-> Fixtures["Read-only synthetic fixtures"]
+```
+
+```mermaid
+flowchart TD
+  Upload["Owned PDF upload"] --> Job["Validated upload and durable extraction job"]
+  Job --> PDF["Bounded PDF child process"]
+  PDF --> Text["Extracted text or scanned page"]
+  Text --> Extract["Gemini structured extraction"]
+  Extract --> Evidence["Validated facts and original page references"]
+  Evidence --> Rules["Deterministic mileage, service, and report rules"]
+  Question["Maintenance question"] --> Agent["Bounded Gemini tool-calling agent"]
+  Agent --> Query["Case evidence and vehicle-filtered pgvector retrieval"]
+  Evidence --> Query
+  Query --> Grounding["Request-scoped citation and instruction checks"]
+  Grounding --> Answer["Qualified answer with citations or insufficient evidence"]
+```
+
+The demo uses fixture extraction, answers and PDFs. Signed-in requests derive ownership from the verified session. The API scopes reads and mutations to that owner, including original files, jobs, reports and exports. Maintenance intervals require applicable references. Odometer readings come from vehicle documents. Estimates never stand in for evidence. See the [buyer decision rules](docs/BUYER_DECISION_INTELLIGENCE.md) and the [recording script](docs/PORTFOLIO_DEMO.md).
+
+## Historical hosted verification — 2026-12-11
 
 These checks ran against the **deployed HTTPS services**, using synthetic documents and real managed test sessions:
 
@@ -24,7 +71,45 @@ These checks ran against the **deployed HTTPS services**, using synthetic docume
 | Custom SMTP delivery and email-verification delivery | **NOT VERIFIED** — production still uses Neon's shared sender; email verification is not required yet |
 | Actual native Save as PDF pagination and optional external OCR_URL service | **NOT VERIFIED** |
 
-The app is a working hosted beta. Email readiness remains a launch blocker; passing upload/RAG checks does not verify email delivery. The private service runs application commit `e03283a`; repository-only evaluation/docs updates do not change the deployed application until a manual deploy. Free Render instances can cold-start after inactivity. Maintenance references are synthetic evaluation material, even when Gemini and PostgreSQL retrieval run live; they are not OEM advice.
+The earlier hosted build was verified as a beta. Email readiness remains a launch blocker. The private service runs application commit `e03283a`; repository-only evaluation/docs updates do not change the deployed application until a manual deploy. Free Render instances can cold-start after inactivity. Maintenance references are synthetic evaluation material, even when Gemini and PostgreSQL retrieval run live; they are not OEM advice.
+
+## Evidence-grounded vehicle intelligence
+
+The case overview groups supported odometer readings by recorded identifier, shows dated changes and source pages, and flags conflicts and missing evidence. Service mentions do not establish completion. The investigation priorities use the existing Buyer Report checklist, and calculations stay within the supplied evidence. An independent inspection remains necessary. See [Vehicle intelligence](docs/VEHICLE_INTELLIGENCE.md) for the rules and limits.
+
+## Release verification
+
+The [verification workflow](.github/workflows/release-verification.yml) checks pushes and pull requests on Node 24.24.0. See [CI and quality gates](docs/CI_AND_QUALITY_GATES.md) for local results, diagnostics and proposed merge requirements. For the latest local candidate, see the [final engineering audit](docs/FINAL_ENGINEERING_AUDIT.md) and [release checklist](docs/RELEASE_CHECKLIST.md). The Phase 5 hosted push passed all four gates. Phase 10 local verification covers 206 server tests, five staging-budget tests, 18 Chromium tests, 24 deterministic evaluations, both Docker images and disposable PostgreSQL. The newer build has no hosted or live staging result.
+
+Run from a disposable checkout without an environment file. Seeding writes synthetic local data. The final two commands require Docker. Chromium requires its system libraries on Linux.
+
+```bash
+export DEMO_MODE=true PUBLIC_DEMO=false
+npm ci
+npm run lint && npm run typecheck && npm test
+npm run test:staging-budget
+npm run seed && npm run evaluate
+npm run evaluate:rag -- --demo
+npm run evaluate:scans -- --demo
+npm run build:portfolio
+npx playwright install chromium --only-shell
+npm run test:browser
+npm audit --audit-level=high
+bash e2e/security.sh
+npm run verify:images
+```
+
+The opt-in [Ford Model TT pilot](data/maintenance-pilot.json) uses two passages from Ford's 1919 U.S. manual. With development Gemini and Neon credentials configured, run `DEMO_MODE=false npm run ingest -- --pilot`, then `DEMO_MODE=false npm run evaluate:rag:pilot`. The evaluator selects the dedicated pilot dataset and checks the matching, wrong and missing variant cases.
+
+### Staging smoke check
+
+1. Sign in to the private staging URL with a staging test account and create a disposable case.
+2. Generate the synthetic fixtures with `npm run fixtures:scans`. In **Documents**, upload `uploads/scan-fixtures/readable-scan.pdf` as a service invoice.
+3. Wait for extraction to finish. Confirm the document becomes **Ready to review** and shows an odometer reading of 58,000 km.
+4. Open the reading's PDF evidence. Confirm page 1 renders the original scan and visibly shows the same reading. Keep the original-file URL for the deletion check.
+5. Confirm **Delete case**, refresh, and verify the case is gone. Open the original-file URL again in the same signed-in session and expect HTTP 404.
+
+Open verification items are SMTP delivery to a real test inbox and recovery after a real S3 outage. The staging smoke check is pending.
 
 ## Durable extraction, deletion and polling (local changes)
 
@@ -104,7 +189,7 @@ The focused suite uses stubbed Auth responses and transactional quota doubles, i
 
 ## Start the credential-free demo
 
-Node 22+ is recommended. Run from this directory:
+Use Node 24, matching CI and the two Docker images. The isolated PDF child uses native TypeScript support. Run from this directory.
 
 ```sh
 npm install --cache /private/tmp/carproof-npm-cache
@@ -116,7 +201,7 @@ npm run dev
 
 Open http://127.0.0.1:5173. Demo mode always uses isolated local `data/demo-store.json`, deterministic PDF extraction, synthetic references and a simulated agent, even if `DATABASE_URL` is configured. It does not exercise Gemini, PostgreSQL retrieval or OCR. The seed command replaces only the three named demo cases; other records are preserved.
 
-**The mileage mismatch** has a 58,000 km invoice dated 2025-06-14 and a 42,000 km listing dated 2026-11-20. Open both source buttons in the finding to view the original PDF page and excerpt. Create a case and upload `uploads/consistent-service.pdf` as a service invoice to exercise normal upload/processing. Accepted PDFs are at most 10 MB and checked by extension, MIME and header. Demo extraction recognizes ISO dates, `Registration:`, readings in km, `Work:` and `Notes:`. Scanned and mixed PDF pages use the configured Gemini model by default; no additional OCR provider is required.
+**The mileage mismatch** has a 58,000 km invoice dated 2025-06-14 and a 42,000 km listing dated 2026-11-20. Open both source buttons in the finding to view the original PDF page and excerpt. Create a case and upload `uploads/consistent-service.pdf` as a service invoice to exercise normal upload/processing. The default file limit is 10 MiB. A separate child process validates the PDF structure and resource budgets before storage. Demo extraction recognizes ISO dates, `Registration:`, readings in km, `Work:` and `Notes:`. Scanned and mixed PDF pages use the configured Gemini model by default; no additional OCR provider is required.
 
 Ask **What maintenance might be due?** Maintenance citations open their exact source passage, scope metadata and supporting excerpt. Reference links are bound to case, answer request and passage, and expire after 30 minutes or server restart. Original PDF links retain stable document IDs and page numbers.
 
@@ -248,7 +333,9 @@ Verified on 2026-12-05: all four scenarios passed in one live Gemini/Neon run, w
 
 ## Scanned and mixed PDFs
 
-The normal upload endpoint accepts unencrypted PDFs up to **10 MB and 50 pages**, including image-only scans and mixed text/scanned PDFs. Images must be wrapped in a PDF; standalone JPEG/PNG uploads are not accepted. Pages with fewer than 40 usable letters/digits (or excessive replacement characters) are routed to the visual path individually. Text pages retain the existing structured text extraction. Gemini receives only each low-text page as a single-page PDF; the server assigns the original uploaded page number to its facts. Source links continue to open the unmodified original PDF at that page.
+See [PDF security and startup checks](docs/PDF_SECURITY_AND_RELIABILITY.md) for server budgets, failure codes, the parser process and container checks. Rebuild older portfolio packages using `npm run build:portfolio` to include fixture hashes. Public mode requires the packaged working directory. Both Render blueprints now use `/api/ready`. This local change does not update deployed services.
+
+The normal upload endpoint accepts unencrypted PDFs up to **10 MiB and 50 pages** by default, with at most 25 scanned pages and cumulative text and image limits, including image-only scans and mixed text/scanned PDFs. Images must be wrapped in a PDF; standalone JPEG/PNG uploads are not accepted. Pages with fewer than 40 usable letters/digits (or excessive replacement characters) are routed to the visual path individually. Text pages retain the existing structured text extraction. Gemini receives only each low-text page as a single-page PDF; the server assigns the original uploaded page number to its facts. Source links continue to open the unmodified original PDF at that page.
 
 The default `GEMINI_GENERATION_MODEL` supports [PDF input and structured output](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite). Configure `GEMINI_API_KEY` server-side and `DATABASE_URL` for live storage; no new paid OCR provider is needed. Each generation uses the existing bounded retry policy. Dates, integer odometer readings, identifiers and service-item arrays are validated. Scan results include per-field readability, a transcription and supporting excerpt; uncertain/redacted values are forced to unknown rather than inferred. Such documents enter **review** with source citations. Unknown readings are excluded from deterministic mileage comparisons. Buyer corrections retain the original page/excerpt and clear only resolved review reasons.
 
@@ -423,7 +510,7 @@ npm ci --include=dev
 PUBLIC_DEMO=true DEMO_MODE=true HOST=0.0.0.0 PORT=3001 npm start
 ```
 
-Use the host's assigned `PORT` instead of 3001 when required. Set `PUBLIC_DEMO=true`, `DEMO_MODE=true`, and `HOST=0.0.0.0` in its environment; **do not add Gemini, Neon or Auth secrets**. Put HTTPS in front of this service, route all paths to it without rewriting `/api`, and keep the working directory at the artifact root. Health check: `GET /api/session` returns demo mode with `publicDemo: true`. Sample PDFs stay outside `dist/` and are read through `/api/documents/:id/file`. No persistent volume or database is needed. Keep any future private beta on a separate origin/service with its own secrets and storage. The artifact is prepared locally; choosing a host, reviewing its free-tier limits, publishing and testing the final HTTPS URL remain explicit later steps.
+Use the host's assigned `PORT` instead of 3001 when required. Set `PUBLIC_DEMO=true`, `DEMO_MODE=true`, and `HOST=0.0.0.0` in its environment; **do not add Gemini, Neon or Auth secrets**. Put HTTPS in front of this service, route all paths to it without rewriting `/api`, and keep the working directory at the artifact root. Point the health check at `GET /api/ready`. Confirm demo mode separately with `GET /api/session` and `publicDemo: true`. Sample PDFs stay outside `dist/` and are read through `/api/documents/:id/file`. No persistent volume or database is needed. Keep any future private beta on a separate origin/service with its own secrets and storage. The artifact is prepared locally; choosing a host, reviewing its free-tier limits, publishing and testing the final HTTPS URL remain explicit later steps.
 
 ### Recording walkthrough (about one minute)
 
@@ -518,7 +605,7 @@ git push origin main
 PORTFOLIO_BASE_URL=https://carproof-ai-demo.onrender.com npm run evaluate:portfolio
 ```
 
-Keep the existing Dockerfile path, Free plan, `/api/session` health check and manual deploy setting when recreating the service through **New → Web Service → Public Git Repository**. Use the public repository URL `https://github.com/Lakshyalamba/carproof_ai.git`, branch `main`; no account-wide repository permissions are needed. Alternatively use the checked-in Blueprint. After each deployment, visually inspect both original PDF pages as well as running HTTP checks.
+Keep the existing Dockerfile path, Free plan, `/api/ready` health check and manual deploy setting when recreating the service through **New → Web Service → Public Git Repository**. Use the public repository URL `https://github.com/Lakshyalamba/carproof_ai.git`, branch `main`; no account-wide repository permissions are needed. Alternatively use the checked-in Blueprint. After each deployment, visually inspect both original PDF pages as well as running HTTP checks.
 
 ## Separate hosted private workspace
 
@@ -544,7 +631,7 @@ HOST=127.0.0.1 PORT=3018 node --env-file=.env.production --import tsx server/ind
 AUTH_EVAL_BASE_URL=http://127.0.0.1:3018 node --env-file=.env.production --import tsx scripts/evaluate-auth.ts
 ```
 
-Render setup: **New → Web Service → Public Git Repository**, `https://github.com/Lakshyalamba/carproof_ai.git`, `main`, Docker, `./Dockerfile.workspace`, Singapore, **Free**, health check `/api/session`, Auto-Deploy Off. Import `.env.production` with **Add from .env → Choose a file** before deploying. If the assigned origin differs from the prepared `AUTH_ALLOWED_ORIGINS`, update that value and the production Neon Auth trusted domain before authentication checks. The new production Auth integration allows only the prepared HTTPS domain and has localhost disabled. No OAuth UI was added; sign-in remains the existing email/password flow.
+Render setup: **New → Web Service → Public Git Repository**, `https://github.com/Lakshyalamba/carproof_ai.git`, `main`, Docker, `./Dockerfile.workspace`, Singapore, **Free**, health check `/api/ready`, Auto-Deploy Off. Import `.env.production` with **Add from .env → Choose a file** before deploying. If the assigned origin differs from the prepared `AUTH_ALLOWED_ORIGINS`, update that value and the production Neon Auth trusted domain before authentication checks. The new production Auth integration allows only the prepared HTTPS domain and has localhost disabled. No OAuth UI was added; sign-in remains the existing email/password flow.
 
 The Free host sleeps after inactivity; it is suitable for this beta preview rather than an always-on service. Gemini calls consume the configured account's quota. The production Auth integration currently uses Neon's shared email sender with email/password sign-up; configure your own SMTP sender and verify delivery before a wider production launch, following [Neon's production checklist](https://neon.com/docs/auth/production-checklist). Do not enable or claim production email verification until its actual email/code flow has been tested.
 

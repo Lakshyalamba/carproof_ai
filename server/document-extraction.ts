@@ -1,8 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { readPdf } from "./document-storage";
 import { createHash } from "node:crypto";
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { PDFDocument } from "pdf-lib";
 import { z } from "zod";
 import { FactSchema, type Fact } from "./domain";
 import { generate } from "./generation";
@@ -13,33 +11,16 @@ import {
   transientStatus,
 } from "./generation-retry";
 import { demo } from "./store";
-export type PdfPage = { page: number; text: string; scan: boolean };
-export const MAX_PDF_PAGES = 50;
-export function needsScan(text: string) {
-  const useful = text.match(/[\p{L}\p{N}]/gu)?.length || 0;
-  return useful < 40 || (text.match(/\uFFFD/g)?.length || 0) > useful / 5;
-}
-export async function inspectPdf(bytes: Uint8Array): Promise<PdfPage[]> {
-  const task = getDocument({
-    data: new Uint8Array(bytes),
-    useSystemFonts: true,
-  });
-  try {
-    const pdf = await task.promise;
-    if (pdf.numPages > MAX_PDF_PAGES)
-      throw Error("PDF exceeds the 50-page processing limit");
-    const pages: PdfPage[] = [];
-    for (let page = 1; page <= pdf.numPages; page++) {
-      const p = await pdf.getPage(page);
-      const content = await p.getTextContent();
-      const text = content.items.map((item: any) => item.str || "").join(" ");
-      pages.push({ page, text, scan: needsScan(text) });
-    }
-    return pages;
-  } finally {
-    await task.destroy();
-  }
-}
+import { citedMileage, validateExtractedMileage } from "./mileage";
+import { inspectPdf, splitPage, type PdfPage } from "./pdf-parser";
+import { verifyServiceLines } from "./service-planning";
+import { PdfError } from "./pdf-limits";
+import { limits, boundedBytes } from "./pdf-resources";
+import { usageLimits } from "./usage";
+import { Readable } from "node:stream";
+export { inspectPdf, type PdfPage };
+export { needsScan } from "./pdf-limits";
+export const MAX_PDF_PAGES = limits.pages;
 const certainty = z.enum(["readable", "uncertain", "absent"]);
 export const ScanResultSchema = z.object({
   transcript: z.string(),
@@ -48,8 +29,10 @@ export const ScanResultSchema = z.object({
       page: true,
       excerpt: true,
       corrected: true,
+      mileageProvenance: true,
       reviewReasons: true,
       extractionMethod: true,
+      verifiedServiceLines: true,
     }).extend({
       certainty: z.object({
         date: certainty,
@@ -64,8 +47,10 @@ const textResultSchema = z.object({
   facts: z.array(
     FactSchema.omit({
       corrected: true,
+      mileageProvenance: true,
       reviewReasons: true,
       extractionMethod: true,
+      verifiedServiceLines: true,
     }),
   ),
 });
@@ -84,6 +69,7 @@ export function normalizeFact(input: Fact): Fact {
   }
   if (fact.km !== null && (!Number.isInteger(fact.km) || fact.km > 2000000)) {
     fact.km = null;
+    delete fact.mileageProvenance;
     reasons.push("Odometer reading could not be validated.");
   }
   if (fact.identity) {
@@ -160,13 +146,6 @@ export function scanFacts(result: unknown, page: number): Fact[] {
         "gemini-vision",
         "No legible transcription was available.",
       );
-    const numbers = transcript.replace(/[,\s]/g, "");
-    if (fields.km !== null && !numbers.includes(String(fields.km))) {
-      fields.km = null;
-      reviewReasons.push(
-        "Odometer reading is not supported by the visible transcription.",
-      );
-    }
     if (
       fields.identity &&
       !transcript
@@ -181,46 +160,64 @@ export function scanFacts(result: unknown, page: number): Fact[] {
     }
     // The complete page transcription is the supporting excerpt. Do not ask the model
     // to duplicate it in a second field, which can produce inconsistent quotations.
-    return normalizeFact({
-      ...fields,
-      excerpt: transcript,
-      page,
-      extractionMethod: "gemini-vision",
-      reviewReasons,
-    });
+    return normalizeFact(
+      validateExtractedMileage(
+        {
+          ...fields,
+          excerpt: transcript,
+          page,
+          extractionMethod: "gemini-vision",
+          reviewReasons,
+        },
+        "transcription",
+      ),
+    );
   });
 }
 function demoText(p: PdfPage): Fact {
-  return normalizeFact({
-    date: p.text.match(/\d{4}-\d{2}-\d{2}/)?.[0] || null,
-    km: p.text.match(/([\d,]+)\s*km/i)
-      ? Number(p.text.match(/([\d,]+)\s*km/i)![1].replaceAll(",", ""))
-      : null,
-    identity: p.text.match(/Registration:\s*([A-Z0-9]+)/i)?.[1] || null,
-    items:
-      p.text
-        .match(/Work:\s*(.*?)(?:Notes:|$)/i)?.[1]
-        ?.split(";")
-        .map((x) => x.trim())
-        .filter(Boolean) || [],
-    notes: [],
-    page: p.page,
-    excerpt: p.text.slice(0, 1500),
-    extractionMethod: "demo-text",
-  });
+  const date = p.text.match(/\d{4}-\d{2}-\d{2}/)?.[0] || null;
+  const excerpt = p.text;
+  const heading = /Work:/i.exec(excerpt);
+  const work = heading
+    ? excerpt
+        .slice(heading.index + heading[0].length)
+        .split(/Notes:|[\r\n]/i, 1)[0]
+    : "";
+  return normalizeFact(
+    validateExtractedMileage(
+      {
+        date,
+        km: citedMileage(excerpt, date, p.text),
+        identity: p.text.match(/Registration:\s*([A-Z0-9]+)/i)?.[1] || null,
+        items: work
+          .split(";")
+          .map((item) => item.trim())
+          .filter(Boolean),
+        notes: [],
+        page: p.page,
+        excerpt,
+        extractionMethod: "demo-text",
+        verifiedServiceLines: verifyServiceLines(excerpt, p.text),
+      },
+      "synthetic",
+      p.text,
+    ),
+  );
 }
 export interface ExtractionAdapters {
   mode: "demo" | "live";
   deadlineAt?: number;
   isActive?: () => Promise<boolean>;
-  complete: (body: unknown) => Promise<{ text?: string }>;
+  signal?: AbortSignal;
+  complete: (body: unknown, signal?: AbortSignal) => Promise<{ text?: string }>;
   ocrUrl?: string;
-  ocr?: (bytes: Uint8Array) => Promise<string>;
+  ocr?: (bytes: Uint8Array, signal?: AbortSignal) => Promise<string>;
   demoFacts?: (hash: string) => Promise<Record<string, Fact[]> | undefined>;
 }
 async function ocrPage(
   bytes: Uint8Array,
   url: string,
+  parent: AbortSignal,
   deadlineAt?: number,
   isActive?: () => Promise<boolean>,
 ) {
@@ -229,8 +226,9 @@ async function ocrPage(
       if (isActive && !(await isActive()))
         throw Object.assign(Error("Extraction cancelled"), { status: 410 });
       const r = await fetch(url, {
+        redirect: "error",
         method: "POST",
-        signal,
+        signal: AbortSignal.any([signal, parent]),
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${process.env.OCR_API_KEY || ""}`,
@@ -240,28 +238,59 @@ async function ocrPage(
           mimeType: "application/pdf",
         }),
       });
-      if (!r.ok)
+      if (!r.ok) {
+        await r.body?.cancel();
         throw {
           status: r.status,
           retryAfter: r.headers.get("retry-after") || undefined,
         };
+      }
+      if (!r.body) throw new PdfError("PDF_INVALID");
+      const body = await boundedBytes(
+        Readable.fromWeb(r.body as any),
+        limits.pageChars * 6 + 1024,
+        undefined,
+        AbortSignal.any([signal, parent]),
+      );
       const parsed = z
         .object({
           pages: z
             .array(z.object({ page: z.literal(1), text: z.string() }))
             .length(1),
         })
-        .parse(await r.json());
+        .parse(JSON.parse(body.toString()));
       return parsed.pages[0].text;
     },
-    { deadlineAt },
+    { deadlineAt, signal: parent, policy: { deadlineMs: limits.ocrMs } },
   );
 }
 export async function extractPdfBytes(
   bytes: Uint8Array,
   a: ExtractionAdapters,
 ): Promise<Fact[]> {
-  const pages = await inspectPdf(bytes);
+  const remaining = Math.min(
+    usageLimits().timeoutSeconds * 1000,
+    (a.deadlineAt ?? Infinity) - performance.now(),
+  );
+  if (remaining <= 0) throw new GenerationFailure(504, 0, 0, true, true);
+  const deadline = AbortSignal.timeout(Math.ceil(remaining));
+  const signal = a.signal ? AbortSignal.any([deadline, a.signal]) : deadline;
+  const pages = await inspectPdf(bytes, { signal });
+  let chars = pages.reduce((sum, p) => sum + p.text.length, 0);
+  function account(text: string) {
+    chars += text.length;
+    if (text.length > limits.pageChars || chars > limits.totalChars)
+      throw new PdfError("PDF_BUDGET");
+  }
+  async function complete(body: unknown) {
+    const attempt = AbortSignal.any([signal, AbortSignal.timeout(limits.aiMs)]);
+    attempt.throwIfAborted();
+    const reply = await a.complete(body, attempt);
+    attempt.throwIfAborted();
+    if ((reply.text?.length ?? 0) > limits.totalChars * 2)
+      throw new PdfError("PDF_BUDGET");
+    return reply;
+  }
   const facts: Fact[] = [];
   const textPages = pages.filter((p) => !p.scan);
   const scanPages = pages.filter((p) => p.scan);
@@ -273,7 +302,7 @@ export async function extractPdfBytes(
   if (textPages.length) {
     if (a.mode === "demo") facts.push(...textPages.map(demoText));
     else {
-      const r = await a.complete({
+      const r = await complete({
         model: generationModel,
         contents: [
           {
@@ -299,7 +328,19 @@ export async function extractPdfBytes(
         const p = textPages.find((p) => p.page === f.page);
         if (!p || !p.text.includes(f.excerpt))
           throw Error("Text source citation validation failed");
-        facts.push(normalizeFact({ ...f, extractionMethod: "gemini-text" }));
+        facts.push(
+          normalizeFact(
+            validateExtractedMileage(
+              {
+                ...f,
+                extractionMethod: "gemini-text",
+                verifiedServiceLines: verifyServiceLines(f.excerpt, p.text),
+              },
+              "source-text",
+              p.text,
+            ),
+          ),
+        );
       }
       for (const p of textPages)
         if (!facts.some((f) => f.page === p.page))
@@ -312,20 +353,22 @@ export async function extractPdfBytes(
           );
     }
   }
-  const source =
-    scanPages.length && a.mode === "live"
-      ? await PDFDocument.load(bytes)
-      : undefined;
+  let splitBytes = 0;
   for (const p of scanPages) {
     if (a.mode === "demo") {
       const expected = fixture?.[String(p.page)];
       facts.push(
         ...(expected?.map((f) =>
-          normalizeFact({
-            ...f,
-            page: p.page,
-            extractionMethod: "demo-fixture",
-          }),
+          normalizeFact(
+            validateExtractedMileage(
+              {
+                ...f,
+                page: p.page,
+                extractionMethod: "demo-fixture",
+              },
+              "synthetic",
+            ),
+          ),
         ) || [
           unknown(
             p.page,
@@ -336,14 +379,27 @@ export async function extractPdfBytes(
       );
       continue;
     }
-    const single = await PDFDocument.create();
-    const [copied] = await single.copyPages(source!, [p.page - 1]);
-    single.addPage(copied);
-    const pageBytes = await single.save();
+    if (a.isActive && !(await a.isActive()))
+      throw new PdfError("PDF_CANCELLED");
+    const pageBytes = await splitPage(bytes, p.page, signal);
+    splitBytes += pageBytes.byteLength;
+    if (splitBytes > limits.bytes * 3) throw new PdfError("PDF_BUDGET");
     if (a.ocrUrl) {
+      const requestSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(limits.ocrMs),
+      ]);
       const text = await (a.ocr
-        ? a.ocr(pageBytes)
-        : ocrPage(pageBytes, a.ocrUrl, a.deadlineAt, a.isActive));
+        ? a.ocr(pageBytes, requestSignal)
+        : ocrPage(
+            pageBytes,
+            a.ocrUrl,
+            requestSignal,
+            a.deadlineAt,
+            a.isActive,
+          ));
+      requestSignal.throwIfAborted();
+      account(text);
       if (!text.trim()) {
         facts.push(
           unknown(p.page, "external-ocr", "OCR returned no readable content."),
@@ -351,7 +407,7 @@ export async function extractPdfBytes(
         continue;
       }
       // Reuse the text extraction validation after OCR; remap single-page output to original page.
-      const r = await a.complete({
+      const r = await complete({
         model: generationModel,
         contents: [
           {
@@ -375,16 +431,22 @@ export async function extractPdfBytes(
         if (f.page !== p.page || !text.includes(f.excerpt))
           throw Error("OCR source citation validation failed");
         facts.push(
-          normalizeFact({
-            ...f,
-            page: p.page,
-            extractionMethod: "external-ocr",
-          }),
+          normalizeFact(
+            validateExtractedMileage(
+              {
+                ...f,
+                page: p.page,
+                extractionMethod: "external-ocr",
+              },
+              "transcription",
+              text,
+            ),
+          ),
         );
       }
       continue;
     }
-    const response = await a.complete({
+    const response = await complete({
       model: generationModel,
       contents: [
         {
@@ -409,8 +471,16 @@ export async function extractPdfBytes(
         responseJsonSchema: z.toJSONSchema(ScanResultSchema),
       },
     });
-    facts.push(...scanFacts(JSON.parse(response.text || ""), p.page));
+    const data = ScanResultSchema.parse(JSON.parse(response.text || ""));
+    account(data.transcript);
+    facts.push(...scanFacts(data, p.page));
   }
+  if (
+    facts.length > 500 ||
+    facts.reduce((n, f) => n + f.excerpt.length, 0) > limits.totalChars * 2
+  )
+    throw new PdfError("PDF_BUDGET");
+  signal.throwIfAborted();
   return facts.sort((a, b) => a.page - b.page);
 }
 async function knownDemoFacts(hash: string) {
@@ -425,19 +495,44 @@ async function knownDemoFacts(hash: string) {
 }
 export async function extractPdf(
   file: string,
-  context: { deadlineAt?: number; isActive?: () => Promise<boolean> } = {},
+  context: {
+    deadlineAt?: number;
+    isActive?: () => Promise<boolean>;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<Fact[]> {
   try {
-    return await extractPdfBytes(await readPdf(file), {
+    const deadlineAt = Math.min(
+      performance.now() + usageLimits().timeoutSeconds * 1000,
+      context.deadlineAt ?? Infinity,
+    );
+    if (deadlineAt <= performance.now())
+      throw new GenerationFailure(504, 0, 0, true, true);
+    const timeout = AbortSignal.timeout(
+      Math.max(1, Math.ceil(deadlineAt - performance.now())),
+    );
+    const signal = context.signal
+      ? AbortSignal.any([context.signal, timeout])
+      : timeout;
+    return await extractPdfBytes(await readPdf(file, signal), {
+      signal,
       mode: demo ? "demo" : "live",
-      complete: (body) => generate(body, context),
-      deadlineAt: context.deadlineAt,
+      complete: (body, signal) =>
+        generate(body, { ...context, deadlineAt, signal }),
+      deadlineAt,
       isActive: context.isActive,
       ocrUrl: process.env.OCR_URL,
       demoFacts: knownDemoFacts,
     });
   } catch (error) {
-    if (error instanceof GenerationFailure) throw error;
+    if (error instanceof GenerationFailure || error instanceof PdfError)
+      throw error;
+    if (context.signal?.aborted) throw new PdfError("PDF_CANCELLED");
+    if (
+      error instanceof Error &&
+      ["AbortError", "TimeoutError"].includes(error.name)
+    )
+      throw new GenerationFailure(504, 0, 0, true, true);
     const status = Number((error as { status?: number })?.status);
     if (transientStatus(status))
       throw new GenerationFailure(status, 0, 0, true);

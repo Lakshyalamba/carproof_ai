@@ -1,3 +1,4 @@
+import { limits } from "./pdf-resources";
 import { pool } from "./database";
 import { demo } from "./workspace";
 import { PostgresJobs, runExtractionJob } from "./jobs";
@@ -9,9 +10,7 @@ export function notifyWorkers() {
 export function startWorkers() {
   if (demo) return async () => {};
   if (!pool) throw Error("DATABASE_URL is required for workers");
-  const count = Number(process.env.EXTRACTION_WORKERS || 2);
-  if (!Number.isInteger(count) || count < 1 || count > 4)
-    throw Error("EXTRACTION_WORKERS must be 1–4");
+  const count = limits.jobs;
   const queue = new PostgresJobs(pool),
     cleanup = new PostgresCleanup(pool);
   let stopped = false;

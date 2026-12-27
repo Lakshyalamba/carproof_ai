@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { inspectPdf } from "../server/document-extraction";
-const base = process.env.PORTFOLIO_BASE_URL || "http://127.0.0.1:3005";
+import { portfolioRequests } from "./portfolio-http";
+const request = portfolioRequests(
+  process.env.PORTFOLIO_BASE_URL || "http://127.0.0.1:3005",
+);
 const checks: string[] = [];
 const get = async (p: string) => {
-  const r = await fetch(base + p);
+  const r = await request(p);
   assert.ok(r.ok, `${p}: HTTP ${r.status}`);
   return r;
 };
+assert.deepEqual(await (await get("/api/live")).json(), { live: true });
+assert.deepEqual(await (await get("/api/ready")).json(), { ready: true });
 const session = await (await get("/api/session")).json();
 assert.equal(session.publicDemo, true);
 assert.equal(session.user, null);
@@ -48,7 +53,7 @@ for (const [p, method] of [
 ])
   assert.equal(
     (
-      await fetch(base + p, {
+      await request(p, {
         method,
         headers: { "Content-Type": "application/json" },
         body: "{}",
@@ -57,7 +62,7 @@ for (const [p, method] of [
     403,
   );
 const result = await (
-  await fetch(base + "/api/cases/mileage/questions", {
+  await request("/api/cases/mileage/questions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ question: "What maintenance might be due?" }),
@@ -67,13 +72,13 @@ assert.equal(result.executionMode, "demo");
 assert.ok(result.references.every((r: any) => r.synthetic));
 assert.equal(result.state, "answered");
 for (const ref of result.references)
-  assert.equal((await fetch(base + ref.url)).status, 200);
+  assert.equal((await request(ref.url)).status, 200);
 assert.equal(await (await get("/api/cases/mileage/report")).text(), before);
 assert.deepEqual(await (await get("/api/cases/mileage/answers")).json(), []);
 checks.push(
   "writes denied; questions transient; synthetic references resolve; report unchanged",
 );
-const visitor = await fetch(base + "/api/cases", {
+const visitor = await request("/api/cases", {
   headers: {
     Cookie: "forged-private-cookie=unused",
     "X-CarProof-User": "another-user",
@@ -92,7 +97,7 @@ for (const p of [
   "/data/store.json",
   "/uploads/private.pdf",
 ])
-  assert.equal((await fetch(base + p)).status, 404);
+  assert.equal((await request(p)).status, 404);
 checks.push("private IDs and nonpublic files inaccessible");
 console.log(
   JSON.stringify(

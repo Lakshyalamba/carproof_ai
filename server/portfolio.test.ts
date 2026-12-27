@@ -1,3 +1,4 @@
+import { testPdf } from "../scripts/test-pdf";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
@@ -51,7 +52,7 @@ test("public portfolio is immutable and cannot read private local data, even wit
   };
   const original = JSON.stringify(sample);
   await writeFile("portfolio-data/store.json", original);
-  await writeFile("portfolio-data/scan.pdf", "%PDF-synthetic-test-only");
+  await writeFile("portfolio-data/scan.pdf", await testPdf(2));
   const privateData = JSON.stringify({
     cases: [{ id: "secret-case", ownerId: "local", name: "PRIVATE_SENTINEL" }],
     documents: [

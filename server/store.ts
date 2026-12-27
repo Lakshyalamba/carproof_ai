@@ -2,11 +2,17 @@ import "dotenv/config";
 import { publicDemo, readOnlyError } from "./portfolio";
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import type { PoolClient, Pool } from "pg";
-import type { Case, Doc } from "./domain";
+import type { Case, Doc, Reference } from "./domain";
 import { pool } from "./database";
 import { caseOwner } from "./config";
 import { requireOwnedCase, evidenceVersion } from "./buyer-report";
 import { demo, workspaceOwner } from "./workspace";
+import {
+  applicable,
+  maintenanceVersion,
+  maintenanceQuestion,
+} from "./maintenance-grounding";
+import { reviewLegacyMileage } from "./mileage";
 export { demo } from "./workspace";
 // Demo is always local, even when development database credentials are present.
 export type Store = {
@@ -17,35 +23,48 @@ export type Store = {
 async function readSql(
   client: Pick<PoolClient, "query">,
   owner: string,
-  caseId?: string,
+  caseId?: string | string[],
   summary = false,
+  projectMileage = true,
 ): Promise<Store> {
+  const filter = (column: string) =>
+    Array.isArray(caseId)
+      ? `AND ${column}=ANY($2::text[])`
+      : caseId
+        ? `AND ${column}=$2`
+        : "";
   const cases = await client.query(
-    `SELECT owner_id,${summary ? "payload - 'buyerReport' AS payload" : "payload"} FROM app_cases WHERE owner_id=$1 AND deleted_at IS NULL ${caseId ? "AND id=$2" : ""} ORDER BY id`,
+    `SELECT owner_id,${summary ? "payload - 'buyerReport' AS payload" : "payload"} FROM app_cases WHERE owner_id=$1 AND deleted_at IS NULL ${filter("id")} ORDER BY id`,
     caseId ? [owner, caseId] : [owner],
   );
   const docs = await client.query(
-    `SELECT d.payload, CASE WHEN j.document_id IS NOT NULL THEN jsonb_build_object('state',j.state,'attempts',j.attempts,'maxAttempts',j.max_attempts,'retryAt',j.available_at,'error',j.error) END AS job FROM app_documents d JOIN app_cases c ON c.id=d.case_id LEFT JOIN extraction_jobs j ON j.document_id=d.id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND d.deleted_at IS NULL ${caseId ? "AND c.id=$2" : ""} ORDER BY d.id`,
+    `SELECT d.payload, CASE WHEN j.document_id IS NOT NULL THEN jsonb_build_object('state',j.state,'attempts',j.attempts,'maxAttempts',j.max_attempts,'retryAt',j.available_at,'error',j.error) END AS job FROM app_documents d JOIN app_cases c ON c.id=d.case_id LEFT JOIN extraction_jobs j ON j.document_id=d.id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND d.deleted_at IS NULL ${filter("c.id")} ORDER BY d.id`,
     caseId ? [owner, caseId] : [owner],
   );
   const facts = summary
     ? { rows: [] }
     : await client.query(
-        `SELECT f.document_id,f.fact FROM extracted_facts f JOIN app_documents d ON d.id=f.document_id JOIN app_cases c ON c.id=d.case_id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND d.deleted_at IS NULL ${caseId ? "AND c.id=$2" : ""} ORDER BY f.document_id,f.fact_index`,
+        `SELECT f.document_id,f.fact FROM extracted_facts f JOIN app_documents d ON d.id=f.document_id JOIN app_cases c ON c.id=d.case_id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND d.deleted_at IS NULL ${filter("c.id")} ORDER BY f.document_id,f.fact_index`,
         caseId ? [owner, caseId] : [owner],
       );
   return {
     cases: cases.rows.map((r) => ({ ...r.payload, ownerId: r.owner_id })),
-    documents: docs.rows.map((r) => ({
-      ...r.payload,
-      ...(r.job ? { job: r.job } : {}),
-      facts: facts.rows
-        .filter((f) => f.document_id === r.payload.id)
-        .map((f) => f.fact),
-    })),
+    documents: docs.rows.map((r) => {
+      const document: Doc = {
+        ...r.payload,
+        ...(r.job ? { job: r.job } : {}),
+        facts: facts.rows
+          .filter((f) => f.document_id === r.payload.id)
+          .map((f) => f.fact),
+      };
+      return projectMileage ? reviewLegacyMileage(document) : document;
+    }),
   };
 }
-export async function read(caseId?: string, summary = false): Promise<Store> {
+export async function read(
+  caseId?: string | string[],
+  summary = false,
+): Promise<Store> {
   if (!demo) {
     if (!pool) throw Error("DATABASE_URL is required for live persistence");
     const client = await pool.connect();
@@ -158,7 +177,7 @@ export function mutate(fn: (s: Store) => void) {
           "SELECT id FROM app_cases WHERE owner_id=$1 AND deleted_at IS NULL ORDER BY id FOR UPDATE",
           [owner],
         );
-        const s = await readSql(client, owner);
+        const s = await readSql(client, owner, undefined, false, false);
         const previous = structuredClone(s);
         fn(s);
         if (s.cases.some((c) => c.ownerId !== owner))
@@ -321,7 +340,8 @@ async function readDocumentSql(
 }
 export async function readDocument(id: string): Promise<Doc | undefined> {
   if (demo) return (await read()).documents.find((d) => d.id === id);
-  return readDocumentSql(pool!, id, workspaceOwner());
+  const document = await readDocumentSql(pool!, id, workspaceOwner());
+  return document && reviewLegacyMileage(document);
 }
 export async function updateDocument(id: string, fn: (d: Doc) => void) {
   if (demo)
@@ -397,21 +417,48 @@ export async function saveAnswer(
     );
   });
 }
+// Project historical guidance at read time only. The stored answer, private
+// citations and ownership remain unchanged. Also guard a later variant edit.
+export function visibleAnswer(c: Case, payload: any) {
+  if (!payload || payload.state !== "answered") return payload;
+  const refs = payload.references || [];
+  const historical =
+    payload.maintenanceVersion !== maintenanceVersion &&
+    (refs.length ||
+      maintenanceQuestion.test(payload.text) ||
+      maintenanceQuestion.test(payload.question) ||
+      payload.calls?.includes("search_maintenance_reference"));
+  if (!historical && refs.every((r: Reference) => applicable(r, c)))
+    return payload;
+  return {
+    state: "grounding_failed",
+    question: payload.question,
+    requestId: payload.requestId,
+    text: "This saved answer predates current validation or vehicle details. Ask again to check the applicable references.",
+    mode: payload.mode,
+    citations: [],
+    references: [],
+    retryable: true,
+  };
+}
 export async function readAnswer(caseId: string, id: string) {
   const owner = workspaceOwner();
   if (demo) {
     const state = await read();
-    requireOwnedCase(state.cases, caseId, owner);
-    return (
+    const c = requireOwnedCase(state.cases, caseId, owner);
+    return visibleAnswer(
+      c,
       state.answers?.find((a) => a.caseId === caseId && a.id === id)?.payload ||
-      null
+        null,
     );
   }
   const r = await pool!.query(
-    "SELECT a.payload FROM app_answers a JOIN app_cases c ON c.id=a.case_id WHERE a.id=$1 AND c.id=$2 AND c.owner_id=$3 AND c.deleted_at IS NULL",
+    "SELECT a.payload, c.payload AS vehicle FROM app_answers a JOIN app_cases c ON c.id=a.case_id WHERE a.id=$1 AND c.id=$2 AND c.owner_id=$3 AND c.deleted_at IS NULL",
     [id, caseId, owner],
   );
-  return r.rows[0]?.payload || null;
+  return r.rows.length
+    ? visibleAnswer(r.rows[0].vehicle, r.rows[0].payload)
+    : null;
 }
 export async function listAnswers(caseId: string) {
   const owner = workspaceOwner();

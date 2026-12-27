@@ -1,0 +1,95 @@
+name: Release verification
+on: [pull_request, push]
+
+permissions:
+  contents: read
+concurrency:
+  group: verification-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEMO_MODE: "true"
+  PUBLIC_DEMO: "false"
+
+jobs:
+  verify:
+    name: Quality and grounding
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24.24.0"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:staging-budget
+      - run: npm run seed
+      - run: npm run evaluate
+      - name: Synthetic RAG and adversarial maintenance
+        run: npm run evaluate:rag -- --demo
+      - run: npm run evaluate:scans -- --demo
+      - run: npm run build
+
+  security:
+    name: Dependency and repository security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24.24.0"
+          cache: npm
+      - run: bash e2e/security.sh
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+
+  containers:
+    name: Images and PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24.24.0"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run verify:images
+
+  browser:
+    name: Chromium workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24.24.0"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: ./node_modules/.bin/playwright install --with-deps chromium --only-shell
+      - run: npm run build:portfolio
+      - run: npm run test:browser
+      - name: Synthetic failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: browser-failures
+          retention-days: 5
+          path: |
+            test-results/**/test-failed-*.png
+            test-results/**/buyer.pdf
+            test-results/**/buyer-stress.pdf

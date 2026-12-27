@@ -118,3 +118,34 @@ test("a hidden tab aborts current work and defers user refreshes until visible",
   poll.stop();
   assert.equal(time.tasks.size, 0);
 });
+
+test("case teardown releases refresh callers even when the transport ignores cancellation", async () => {
+  const time = clock();
+  let finish!: () => void;
+  let signal: AbortSignal | undefined;
+  let calls = 0;
+  const poll = createPoller({
+    ...time,
+    visible: () => true,
+    run: async (_full, request) => {
+      calls++;
+      signal = request;
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return true;
+    },
+  });
+  let released = 0;
+  void poll.refresh().then(() => released++);
+  void poll.refresh().then(() => released++);
+  poll.stop();
+  await flush();
+  assert.equal(signal?.aborted, true);
+  assert.equal(released, 2);
+  finish();
+  await flush();
+  assert.equal(time.tasks.size, 0);
+  await poll.refresh();
+  assert.equal(calls, 1);
+});

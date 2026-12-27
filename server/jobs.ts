@@ -1,3 +1,4 @@
+import { PdfError, invalidDocument } from "./pdf-limits";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { caseTransaction } from "./store";
@@ -248,9 +249,12 @@ export class PostgresJobs {
       } else {
         const retry =
           retryableJobFailure(failure) && job.attempts < job.maxAttempts;
-        const error = retry
-          ? "Document provider temporarily unavailable. Automatic retry queued."
-          : "Extraction failed or attempts exhausted. Review the PDF and retry extraction.";
+        const error =
+          failure instanceof PdfError && failure.status < 500
+            ? invalidDocument
+            : retry
+              ? "Document provider temporarily unavailable. Automatic retry queued."
+              : "Extraction failed or attempts exhausted. Review the PDF and retry extraction.";
         await client.query(
           "UPDATE extraction_jobs SET state=$2,error=$3,available_at=now()+$4*interval '1 second',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE document_id=$1",
           [
@@ -313,14 +317,30 @@ export async function runExtractionJob(
     try {
       if (!(await queue.active(job))) return;
       let facts: Fact[];
+      const controller = new AbortController();
+      let checking = false;
+      const monitor = setInterval(async () => {
+        if (checking || controller.signal.aborted) return;
+        checking = true;
+        try {
+          if (!(await queue.active(job))) controller.abort();
+        } catch {
+          /* Keep the existing lease fence on transient DB failures. */
+        } finally {
+          checking = false;
+        }
+      }, 1000);
       try {
         facts = await extractDocument(job.file, {
           deadlineAt: job.deadlineAt,
+          signal: controller.signal,
           isActive: () => queue.active(job),
         });
       } catch (error) {
         await queue.finish(job, undefined, error);
         return;
+      } finally {
+        clearInterval(monitor);
       }
       // A persistence failure is recovered as an interrupted job, not reported
       // as an extraction/provider validation failure.

@@ -40,6 +40,9 @@ export async function request(url: string, options?: RequestInit) {
   }
   return response;
 }
-export async function api(url: string, options?: RequestInit) {
+export async function api<T = unknown>(
+  url: string,
+  options?: RequestInit,
+): Promise<T> {
   return (await request(url, options)).json();
 }

@@ -1,9 +1,10 @@
+import { setTimeout as sleep } from "node:timers/promises";
 // One retry owner at the provider boundary. No tool execution or evidence logging here.
 export interface RetryClock {
   now(): number;
   wallNow(): number;
   random(): number;
-  sleep(ms: number): Promise<void>;
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
   setTimer(callback: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
 }
@@ -11,7 +12,7 @@ export const systemClock: RetryClock = {
   now: () => performance.now(),
   wallNow: () => Date.now(),
   random: Math.random,
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  sleep: (ms, signal) => sleep(ms, undefined, { signal }),
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
 };
@@ -89,6 +90,7 @@ export async function retryGeneration<T>(
     number: number;
   }) => Promise<T>,
   options: {
+    signal?: AbortSignal;
     clock?: RetryClock;
     policy?: Partial<RetryPolicy>;
     deadlineAt?: number;
@@ -104,6 +106,7 @@ export async function retryGeneration<T>(
   let attempts = 0,
     lastStatus: number | undefined;
   while (attempts < policy.maxAttempts) {
+    options.signal?.throwIfAborted();
     const remaining = deadline - clock.now();
     if (remaining <= 0)
       throw new GenerationFailure(
@@ -131,7 +134,13 @@ export async function retryGeneration<T>(
       });
       const result = await Promise.race([
         Promise.resolve().then(() =>
-          call({ signal: controller.signal, timeoutMs, number: attempts }),
+          call({
+            signal: options.signal
+              ? AbortSignal.any([controller.signal, options.signal])
+              : controller.signal,
+            timeoutMs,
+            number: attempts,
+          }),
         ),
         timeout,
       ]);
@@ -142,6 +151,7 @@ export async function retryGeneration<T>(
         });
       return result;
     } catch (error) {
+      options.signal?.throwIfAborted();
       const info = failureInfo(error);
       lastStatus = info.status;
       if (!info.retryable || attempts >= policy.maxAttempts)
@@ -170,7 +180,7 @@ export async function retryGeneration<T>(
       // A completed attempt is never replayed at the agent/tool layer.
       clock.clearTimer(timer);
       timer = undefined;
-      await clock.sleep(delay);
+      await clock.sleep(delay, options.signal);
     } finally {
       if (timer !== undefined) clock.clearTimer(timer);
     }

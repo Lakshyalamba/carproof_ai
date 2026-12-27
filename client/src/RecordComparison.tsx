@@ -69,16 +69,14 @@ export function RecordComparison({
             key={`${record.citation.documentId}:${record.citation.page}`}
           >
             <div className="record-order">
-              <span>
-                {index === 0 ? "01 · Older record" : "02 · Newer record"}
-              </span>
+              <span>{index === 0 ? "Older record" : "Newer record"}</span>
               <time dateTime={record.date || undefined}>
                 {dateLabel(record.date)}
               </time>
             </div>
             <p className="odometer">
               {record.km?.toLocaleString() ?? "Unknown"}
-              <span>km</span>
+              {record.km !== null && <span>km</span>}
             </p>
             <p className="record-source">
               {record.name}

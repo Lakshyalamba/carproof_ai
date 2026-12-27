@@ -12,7 +12,9 @@ import {
   normalizeFact,
   type ExtractionAdapters,
 } from "./document-extraction";
-import { findings, type Fact, type Doc } from "./domain";
+import { cite, findings, type Case, type Fact, type Doc } from "./domain";
+import { runAnswer } from "./agent";
+import { buildBuyerReport } from "./buyer-report";
 const fixtures = await createScanFixtures();
 const facts = (
   page = 1,
@@ -250,4 +252,300 @@ test("an expired whole-extraction budget makes no Gemini attempt", () => {
       timeout: 10000,
     },
   );
+});
+
+test("text extraction rejects mileage contradicted by its authentic source excerpt", async () => {
+  const [extracted] = await extractPdfBytes(await readFile(fixtures.listing), {
+    mode: "live",
+    complete: async () => ({
+      text: JSON.stringify({
+        facts: [
+          {
+            ...facts(1, 58000, "2026-11-20"),
+            excerpt: "Odometer: 42000 km",
+          },
+        ],
+      }),
+    }),
+  });
+  assert.equal(extracted.km, null);
+  assert.equal(extracted.date, "2026-11-20");
+  assert.equal(extracted.page, 1);
+  assert.equal(extracted.excerpt, "Odometer: 42000 km");
+  assert.match(extracted.reviewReasons!.join(" "), /odometer/i);
+});
+
+test("correct text mileage survives and rejected older values cannot create a false decrease", async () => {
+  const [listing] = await extractPdfBytes(await readFile(fixtures.listing), {
+    mode: "live",
+    complete: async () => ({
+      text: JSON.stringify({
+        facts: [
+          { ...facts(1, 42000, "2026-11-20"), excerpt: "Odometer: 42000 km" },
+        ],
+      }),
+    }),
+  });
+  assert.equal(listing.km, 42000);
+  assert.equal(listing.mileageProvenance, "source-text");
+  const scan = vision(38000);
+  scan.facts[0].km = 58000;
+  const [older] = scanFacts(scan, 2);
+  assert.equal(older.km, null);
+  assert.equal(older.date, "2025-06-14");
+  assert.equal(older.excerpt, scan.transcript);
+  const docs: Doc[] = [older, listing].map((fact, i) => ({
+    id: String(i),
+    caseId: "c",
+    name: "synthetic.pdf",
+    kind: i ? "listing" : "service",
+    status: i ? "ready" : "review",
+    file: "fixture",
+    facts: [fact],
+  }));
+  assert.ok(!findings(docs).some((finding) => finding.severity === "alert"));
+});
+
+test("a scan transcript validates only a labeled reading and is marked as transcription", () => {
+  const valid = scanFacts(vision(), 1)[0];
+  assert.equal(valid.km, 58000);
+  assert.equal(valid.mileageProvenance, "transcription");
+  const result = vision();
+  result.transcript = result.transcript.replace(
+    "Odometer: 58000 km",
+    "Invoice: 58000",
+  );
+  assert.equal(scanFacts(result, 1)[0].km, null);
+});
+
+test("external OCR rejects mismatched mileage and provider-supplied correction provenance", async () => {
+  const text = "Invoice 2025-06-14 Registration: MH02AB1234 Odometer: 42000 km";
+  const [extracted] = await extractPdfBytes(await readFile(fixtures.readable), {
+    mode: "live",
+    ocrUrl: "https://ocr.synthetic.invalid",
+    ocr: async () => text,
+    complete: async () => ({
+      text: JSON.stringify({
+        facts: [
+          {
+            ...facts(),
+            excerpt: text,
+            corrected: true,
+            mileageProvenance: "buyer",
+          },
+        ],
+      }),
+    }),
+  });
+  assert.equal(extracted.km, null);
+  assert.equal(extracted.excerpt, text);
+  assert.equal(extracted.corrected, undefined);
+  assert.equal(extracted.mileageProvenance, undefined);
+});
+
+async function extractMileageExample(
+  line: string,
+  km: number,
+  date = "2025-06-14",
+  mode: "text" | "vision" | "ocr" = "text",
+) {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage();
+  page.drawText(
+    `SYNTHETIC SERVICE INVOICE | ${date} | Registration: MH02AB1234`,
+    { x: 40, y: 730, size: 11 },
+  );
+  page.drawText(line, { x: 40, y: 700, size: 11 });
+  const bytes =
+    mode === "text" ? await pdf.save() : await readFile(fixtures.readable);
+  const extracted = await extractPdfBytes(bytes, {
+    mode: "live",
+    ...(mode === "ocr"
+      ? { ocrUrl: "https://ocr.synthetic.invalid", ocr: async () => line }
+      : {}),
+    complete: async () => ({
+      text: JSON.stringify(
+        mode === "vision"
+          ? { transcript: line, facts: [{ ...vision(km).facts[0], date }] }
+          : { facts: [{ ...facts(1, km, date), excerpt: line }] },
+      ),
+    }),
+  });
+  return extracted[0];
+}
+
+function mileageFinding(older: Fact, newer: Fact) {
+  return findings(
+    [older, newer].map((fact, index) => ({
+      id: String(index),
+      caseId: "c",
+      name: "synthetic.pdf",
+      kind: "service",
+      status: fact.reviewReasons?.length ? "review" : "ready",
+      file: "synthetic",
+      facts: [fact],
+    })),
+  ).find((finding) => finding.severity === "alert");
+}
+
+const ambiguousReading = "Odometer: 58,000 km (or 42,000 km)";
+test("text PDF with a parenthesized odometer alternative requires review", async () => {
+  const extracted = await extractMileageExample(ambiguousReading, 58000);
+  assert.equal(extracted.km, null);
+  assert.equal(extracted.mileageProvenance, undefined);
+  assert.equal(extracted.excerpt, ambiguousReading);
+  assert.equal(extracted.page, 1);
+  assert.match(extracted.reviewReasons!.join(" "), /odometer.*ambiguous/i);
+});
+
+test("an ambiguous older odometer does not create a mileage decrease finding", async () => {
+  const older = await extractMileageExample(ambiguousReading, 58000);
+  const newer = await extractMileageExample(
+    "Odometer: 50,000 km",
+    50000,
+    "2026-11-20",
+  );
+  assert.equal(mileageFinding(older, newer), undefined);
+});
+
+test("a trip odometer is not total mileage", async () => {
+  const trip = await extractMileageExample("Trip odometer: 58,000 km", 58000);
+  assert.equal(trip.km, null);
+  assert.match(trip.reviewReasons!.join(" "), /odometer.*total/i);
+});
+
+test("vision and OCR reject ambiguous and trip readings while preserving other facts", async () => {
+  for (const mode of ["vision", "ocr"] as const) {
+    for (const line of [ambiguousReading, "Trip odometer: 58,000 km"]) {
+      const rejected = await extractMileageExample(
+        line,
+        58000,
+        "2025-06-14",
+        mode,
+      );
+      assert.equal(rejected.km, null);
+      assert.equal(rejected.date, "2025-06-14");
+      assert.equal(rejected.excerpt, line);
+      assert.equal(rejected.page, 1);
+      assert.equal(rejected.mileageProvenance, undefined);
+      assert.match(rejected.reviewReasons!.join(" "), /odometer/i);
+    }
+    const accepted = await extractMileageExample(
+      "Odometer: 58,000 km; Trip A: 120 km",
+      58000,
+      "2025-06-14",
+      mode,
+    );
+    assert.equal(accepted.km, 58000);
+    assert.equal(accepted.mileageProvenance, "transcription");
+  }
+});
+
+test("a trip reading cannot cause a discrepancy and supported total readings still can", async () => {
+  const newer = await extractMileageExample(
+    "Odometer: 50,000 km",
+    50000,
+    "2026-11-20",
+  );
+  const trip = await extractMileageExample("Trip odometer: 58,000 km", 58000);
+  const older = await extractMileageExample(
+    "Odometer: 58,000 km; Trip A: 120 km",
+    58000,
+  );
+  assert.equal(mileageFinding(trip, newer), undefined);
+  const finding = mileageFinding(older, newer);
+  assert.equal(finding?.title, "Mileage decreases over time");
+  assert.deepEqual(
+    finding?.citations.map((citation) => citation.excerpt),
+    [older.excerpt, newer.excerpt],
+  );
+});
+
+test("rejected mileage stays unknown in reports and the real agent grounding path", async () => {
+  const c: Case = {
+    id: "c",
+    name: "Synthetic",
+    make: "Test",
+    model: "Test",
+    year: 2019,
+    variant: "Petrol",
+  };
+  const accepted = await extractMileageExample(
+    "Odometer: 50,000 km",
+    50000,
+    "2026-11-20",
+  );
+  for (const line of [ambiguousReading, "Trip odometer: 58,000 km"]) {
+    const rejected = await extractMileageExample(line, 58000);
+    const documents: Doc[] = [rejected, accepted].map((fact, index) => ({
+      id: String(index),
+      caseId: c.id,
+      name: "synthetic.pdf",
+      kind: "service",
+      status: fact.reviewReasons?.length ? "review" : "ready",
+      file: "synthetic",
+      facts: [fact],
+    }));
+    const report = buildBuyerReport(c, documents);
+    assert.ok(report.items.every((item) => item.category !== "discrepancy"));
+    assert.ok(
+      report.items.some((item) =>
+        item.citations.some((ct) => ct.excerpt === line),
+      ),
+    );
+    let turn = 0;
+    const answer = await runAnswer(c, "What is the odometer reading?", {
+      mode: "live",
+      blockers: () => [],
+      evidence: async () => ({ documents, findings: findings(documents) }),
+      search: async () => assert.fail("No maintenance search needed"),
+      parts: async () => assert.fail("No parts search needed"),
+      complete: async (body) => {
+        if (++turn === 1)
+          return {
+            candidates: [
+              {
+                content: {
+                  role: "model",
+                  parts: [
+                    {
+                      functionCall: {
+                        name: "get_case_evidence",
+                        args: { caseId: c.id },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        const contents = (body as { contents: unknown[] }).contents;
+        assert.match(JSON.stringify(contents), /"km":null/);
+        return {
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      text: "The odometer shows 58,000 km.",
+                      citations: [cite(documents[0], rejected)],
+                      references: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        };
+      },
+    });
+    assert.equal(answer.state, "grounding_failed");
+    assert.equal(
+      answer.trace.groundingFailure,
+      "Answer contains an unsupported interval or reading",
+    );
+    assert.doesNotMatch(answer.text, /58,000/);
+  }
 });

@@ -246,12 +246,14 @@ export function AuthBoundary({
         >
           {signUp ? "Already have an account? Sign in" : "Create an account"}
         </button>
-        <button className="secondary" onClick={() => void check(true)}>
+        <button
+          className="quiet session-recheck"
+          onClick={() => void check(true)}
+        >
           Check session again
         </button>
         <p className="muted">
-          The credential-free synthetic demo is a separate server mode; live
-          sign-in never opens demo cases.
+          Your cases and uploaded records stay in your private workspace.
         </p>
       </div>
     </main>

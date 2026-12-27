@@ -25,7 +25,11 @@ export function createGenerator(
 ) {
   return async (
     body: unknown,
-    context: { deadlineAt?: number; isActive?: () => Promise<boolean> } = {},
+    context: {
+      signal?: AbortSignal;
+      deadlineAt?: number;
+      isActive?: () => Promise<boolean>;
+    } = {},
   ) => {
     let retryAfter: string | undefined;
     if (!options.client && !process.env.GEMINI_API_KEY)
@@ -82,6 +86,7 @@ export function createGenerator(
         }
       },
       {
+        signal: context.signal,
         clock: options.clock,
         policy: options.policy,
         deadlineAt: context.deadlineAt,
