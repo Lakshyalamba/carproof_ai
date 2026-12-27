@@ -177,18 +177,22 @@ export function scanFacts(result: unknown, page: number): Fact[] {
 function demoText(p: PdfPage): Fact {
   const date = p.text.match(/\d{4}-\d{2}-\d{2}/)?.[0] || null;
   const excerpt = p.text;
+  const heading = /Work:/i.exec(excerpt);
+  const work = heading
+    ? excerpt
+        .slice(heading.index + heading[0].length)
+        .split(/Notes:|[\r\n]/i, 1)[0]
+    : "";
   return normalizeFact(
     validateExtractedMileage(
       {
         date,
         km: citedMileage(excerpt, date, p.text),
         identity: p.text.match(/Registration:\s*([A-Z0-9]+)/i)?.[1] || null,
-        items:
-          p.text
-            .match(/Work:[ \t]*(.*?)(?:Notes:|\r?\n|$)/i)?.[1]
-            ?.split(";")
-            .map((x) => x.trim())
-            .filter(Boolean) || [],
+        items: work
+          .split(";")
+          .map((item) => item.trim())
+          .filter(Boolean),
         notes: [],
         page: p.page,
         excerpt,

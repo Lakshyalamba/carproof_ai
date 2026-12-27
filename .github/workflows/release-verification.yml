@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: "24.24.0"
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
@@ -64,7 +64,7 @@ jobs:
         with:
           node-version: "24.24.0"
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run verify:images
 
   browser:
@@ -79,8 +79,8 @@ jobs:
         with:
           node-version: "24.24.0"
           cache: npm
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium --only-shell
+      - run: npm ci --ignore-scripts
+      - run: ./node_modules/.bin/playwright install --with-deps chromium --only-shell
       - run: npm run build:portfolio
       - run: npm run test:browser
       - name: Synthetic failure diagnostics
@@ -92,3 +92,4 @@ jobs:
           path: |
             test-results/**/test-failed-*.png
             test-results/**/buyer.pdf
+            test-results/**/buyer-stress.pdf

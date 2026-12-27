@@ -99,11 +99,31 @@ test("read-only answers respect component scope", async ({ page, request }) => {
   await expect(page.getByText(/10,000 km/)).toHaveCount(0);
 });
 test("buyer report and Chromium print", async ({ page }, info) => {
+  const sellerQuestion =
+    "The older invoice shows 58,000 km, but the listing says 42,000 km. Can you explain the difference and provide a dated odometer photo or an updated service record?";
+  const invoiceSource = "Source: scanned-invoice.pdf · page 2";
+  const listingSource = "Source: listing.pdf · page 1";
+  const printableText = (pages: Awaited<ReturnType<typeof inspectPdf>>) =>
+    pages
+      .map((p) => p.text)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+
   await page.getByRole("button", { name: "Buyer Report", exact: true }).click();
-  await expect(page.getByText(/older invoice shows 58,000 km/)).toBeVisible();
+  const item = page
+    .locator("article.report-item")
+    .filter({
+      has: page.getByRole("heading", { name: sellerQuestion, exact: true }),
+    });
+  await expect(item).toHaveCount(1);
   await expect(
-    page.getByRole("button", { name: /Open scanned-invoice.pdf/ }).first(),
+    item.getByRole("heading", { name: sellerQuestion, exact: true }),
   ).toBeVisible();
+  await expect(
+    item.getByRole("button", { name: /Open scanned-invoice.pdf/ }),
+  ).toBeVisible();
+
   await page.getByRole("button", { name: "Preview printable report" }).click();
   await page.evaluate(() => {
     window.print = () => {
@@ -117,35 +137,38 @@ test("buyer report and Chromium print", async ({ page }, info) => {
     path: info.outputPath("buyer.pdf"),
   });
   const pages = await inspectPdf(pdf);
-  const text = pages
-    .map((p) => p.text)
-    .join(" ")
-    .replace(/\s+/g, " ");
+  const text = printableText(pages);
   for (const expected of [
     "Swift",
-    "58,000 km",
-    "42,000 km",
-    "Can you explain",
-    "scanned-invoice.pdf · page 2",
-    "listing.pdf · page 1",
+    sellerQuestion,
+    invoiceSource,
+    listingSource,
     "Document coverage",
   ])
     expect(text).toContain(expected);
   expect(text).not.toMatch(/99,999 km|timing belt|10,000 km/i);
+
   if (info.project.name === "desktop") {
-    // Stress pagination with repeated synthetic source sections only in this tab.
-    await page.getByText(/older invoice shows 58,000 km/).evaluate((el) => {
-      const section = el.closest("article") || el.parentElement!;
-      for (let i = 0; i < 12; i++) section.after(section.cloneNode(true));
-    });
-    const long = await inspectPdf(await page.pdf({ format: "A4" }));
-    expect(long.length).toBeGreaterThan(1);
-    expect(
-      long
-        .map((p) => p.text)
-        .join(" ")
-        .match(/Can you explain/g),
-    ).toHaveLength(13);
+    // Repeat the complete seller follow-up in this synthetic tab to stress pagination.
+    const copies = 12;
+    await item.evaluate((article, count) => {
+      for (let i = 0; i < count; i++) article.after(article.cloneNode(true));
+    }, copies);
+    const expectedCopies = copies + 1;
+    await expect(item).toHaveCount(expectedCopies);
+    const long = await inspectPdf(
+      await page.pdf({
+        format: "A4",
+        path: info.outputPath("buyer-stress.pdf"),
+      }),
+    );
+    expect(long.length).toBeGreaterThan(pages.length);
+    expect(long.every((p) => p.text.trim().length > 0)).toBeTruthy();
+    // Chromium can wrap the sentence at different words across platforms.
+    const printed = printableText(long);
+    for (const expected of [sellerQuestion, invoiceSource, listingSource])
+      expect(printed.split(expected)).toHaveLength(expectedCopies + 1);
+    expect(printed).not.toMatch(/99,999 km|timing belt|10,000 km/i);
   }
 });
 

@@ -226,3 +226,22 @@ test("the agent grounding boundary cannot revive a reading from a rejected fact'
     /unsupported interval or reading/,
   );
 });
+
+test("normalized separators preserve numeric attribution without accepting a neighboring quantity", () => {
+  const gap = " ".repeat(4000);
+  const validate = (text: string) =>
+    validateGrounding(
+      { text, citations: evidence, references: [] },
+      vehicle,
+      [],
+      evidence,
+      false,
+    );
+  assert.doesNotThrow(() =>
+    validate(`The odometer shows 58\u202f000${gap}-${gap}km.`),
+  );
+  assert.throws(
+    () => validate(`The odometer shows 42\u202f000${gap}-${gap}km.`),
+    /unsupported interval or reading/,
+  );
+});

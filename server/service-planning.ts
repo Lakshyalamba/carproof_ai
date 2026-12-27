@@ -21,7 +21,13 @@ const verbs: Record<string, string> = {
   lubricated: "lubricate",
 };
 const documentLine =
-  /^(completed|performed|recommended|inspected) (?:work|maintenance|service|item|component):\s*(.+?)\.?$/i;
+  /^(completed|performed|recommended|inspected) (?:work|maintenance|service|item|component):/i;
+function readServiceLine(line: string) {
+  const label = documentLine.exec(line);
+  if (!label) return null;
+  const description = line.slice(label[0].length).trim().replace(/\.$/, "");
+  return description ? { label: label[1].toLowerCase(), description } : null;
+}
 // Require full text-page context for positive completion. A quoted or
 // truncated model excerpt alone cannot establish that the work occurred.
 export function verifyServiceLines(excerpt: string, pageText: string) {
@@ -47,7 +53,7 @@ export function verifyServiceLines(excerpt: string, pageText: string) {
     .map((line) => line.trim())
     .filter(
       (line) =>
-        line.length <= 200 && documentLine.test(line) && lines.has(line),
+        line.length <= 200 && lines.has(line) && readServiceLine(line) !== null,
     )
     .slice(0, 50);
 }
@@ -65,11 +71,14 @@ function serviceDates(text: string) {
   ].map((match) => match[1]);
 }
 function serviceIdentities(text: string) {
-  return [
-    ...text.matchAll(
-      /^(?:VIN|registration):[ \t]*([A-Z0-9 -]{4,26})[ \t]*$/gim,
-    ),
-  ].map((match) => match[1].toUpperCase().replace(/[\s-]/g, ""));
+  return text.split(/\r?\n/).flatMap((line) => {
+    const label = /^(?:VIN|registration):/i.exec(line);
+    if (!label) return [];
+    const value = line.slice(label[0].length).trim();
+    return /^[A-Z0-9 -]{4,26}$/i.test(value)
+      ? [value.toUpperCase().replace(/[ -]/g, "")]
+      : [];
+  });
 }
 function hasServiceContext(fact: Fact) {
   const dates = serviceDates(fact.excerpt);
@@ -107,9 +116,9 @@ export function serviceRecords(c: Case, docs: Doc[]) {
             : null;
         const text = fact.excerpt;
         const explicit = text.split(/\r?\n/).flatMap((line) => {
-          const match = documentLine.exec(line.trim());
+          const match = readServiceLine(line.trim());
           if (!match) return [];
-          const [, label, description] = match;
+          const { label, description } = match;
           const [verb, ...words] = description.toLowerCase().split(/\s+/);
           const recommended = label.toLowerCase() === "recommended";
           const inspected = label.toLowerCase() === "inspected";

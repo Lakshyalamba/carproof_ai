@@ -288,7 +288,7 @@ export function checkMaintenance(
       )
         continue;
       if (
-        /^(?:the )?(?:invoice|listing|odometer|mileage|vehicle) (?:shows|reads|has|is) [\d ,]+\s*(?:km|kilomet(?:res?|ers?)|miles?|mi)$/i.test(
+        /^(?:the )?(?:invoice|listing|odometer|mileage|vehicle) (?:shows|reads|has|is) [\d ,]+(?:[^\S ]\s*)?(?:km|kilomet(?:res?|ers?)|miles?|mi)$/i.test(
           clause,
         )
       ) {

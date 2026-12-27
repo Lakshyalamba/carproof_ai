@@ -117,18 +117,30 @@ export function validateGrounding(
   });
   // Only document claims remain after complete schedule validation.
   const documentText = checkMaintenance(result.text, references, allowed, c);
-  const quantityPattern =
-    /\b((?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d[\d,]*)(?:\.\d+)?)\s*-?\s*(km|kilomet(?:er|re)s?|mi|miles?|months?|years?)\b/gi;
-  const distance = /^(?:k|mi)/i;
-  const unit = (value: string) => {
-    if (/^k/i.test(value)) return "km";
-    if (/^mi/i.test(value)) return "mile";
-    return value.toLowerCase().replace(/s$/, "");
-  };
-  const key = (m: RegExpMatchArray) =>
-    `${Number(m[1].replace(/[, \u00a0\u202f]/g, ""))}:${unit(m[2])}`;
-  const quantities = (text: string) =>
-    [...text.matchAll(quantityPattern)].map(key);
+  const numbers =
+    /\b(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?![\d,])|\d[\d,]*)(?:\.\d+)?/g;
+  const unitAt =
+    /\s*(?:-\s*)?(km|kilomet(?:er|re)s?|mi|miles?|months?|years?)\b/iy;
+  function quantities(text: string) {
+    return [...text.matchAll(numbers)].flatMap((number) => {
+      unitAt.lastIndex = number.index + number[0].length;
+      const suffix = unitAt.exec(text);
+      if (!suffix) return [];
+      const unit = /^k/i.test(suffix[1])
+        ? "km"
+        : /^mi/i.test(suffix[1])
+          ? "mile"
+          : suffix[1].toLowerCase().replace(/s$/, "");
+      return [
+        {
+          start: number.index,
+          end: unitAt.lastIndex,
+          distance: unit === "km" || unit === "mile",
+          key: `${Number(number[0].replace(/[, \u00a0\u202f]/g, ""))}:${unit}`,
+        },
+      ];
+    });
+  }
   const documentNumbers = new Set(
     documents
       ? documents.flatMap((document) =>
@@ -144,27 +156,31 @@ export function validateGrounding(
               : [],
           ),
         )
-      : result.citations.flatMap((r) => quantities(r.excerpt)),
+      : result.citations.flatMap((r) =>
+          quantities(r.excerpt).map((quantity) => quantity.key),
+        ),
   );
   // A bare number in an explicit odometer assertion has no attributable unit.
   const labeledClaim =
     /\b(?:odometer(?: reading)?|mileage)\s*(?:(?:is|was|reads?|shows?|of|at)\s+|[:=]\s*)?(?=\d)/gi;
-  const labeledQuantity = new RegExp(quantityPattern.source, "iy");
+  const distanceStarts = new Set(
+    quantities(documentText)
+      .filter((item) => item.distance)
+      .map((item) => item.start),
+  );
   if (
     documents &&
-    [...documentText.matchAll(labeledClaim)].some((label) => {
-      labeledQuantity.lastIndex = label.index + label[0].length;
-      const quantity = labeledQuantity.exec(documentText);
-      return !quantity || !distance.test(quantity[2]);
-    })
+    [...documentText.matchAll(labeledClaim)].some(
+      (label) => !distanceStarts.has(label.index + label[0].length),
+    )
   )
     throw Error("Answer contains an unsupported interval or reading");
   for (const clause of documentText.split(
     /(?:[;!?\n]|\.(?!\d)|\b(?:whereas|while|but)\b)/i,
   )) {
-    for (const m of clause.matchAll(quantityPattern)) {
-      const before = clause.slice(0, m.index);
-      const after = clause.slice(m.index! + m[0].length);
+    for (const quantity of quantities(clause)) {
+      const before = clause.slice(0, quantity.start);
+      const after = clause.slice(quantity.end);
       const interval =
         /\b(?:every|each|per|interval|schedule|recommended|recommend|recommendation|due|replace|replacement|change|inspect|inspection|renew|routine|around|lubricate|grease|repeat|repeated)\b/i.test(
           before,
@@ -181,9 +197,9 @@ export function validateGrounding(
       // even if that document is mentioned in the same clause.
       if (
         interval ||
-        !distance.test(m[2]) ||
+        !quantity.distance ||
         (maintenance && !vehicle) ||
-        !documentNumbers.has(key(m))
+        !documentNumbers.has(quantity.key)
       )
         throw Error("Answer contains an unsupported interval or reading");
     }

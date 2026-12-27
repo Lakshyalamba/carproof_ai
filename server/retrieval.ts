@@ -88,7 +88,7 @@ export async function retrieve(
             .filter((r) => matches({ ...r, variant: c.variant }, c))
             .map((r) => r.variant),
         ),
-      ].sort();
+      ].sort((a, b) => a.localeCompare(b, "en"));
       if (!c.variant.trim())
         return {
           ...result,
@@ -98,7 +98,7 @@ export async function retrieve(
     } else {
       result.variants = (
         await a.variants(vehicleFilter(c, false, dataset))
-      ).sort();
+      ).sort((a, b) => a.localeCompare(b, "en"));
       if (!c.variant.trim())
         return {
           ...result,

@@ -95,9 +95,13 @@ async function evaluateMaintenancePilot(adapters: AgentAdapters) {
         }
       } else {
         assert.deepEqual(answer.references, []);
-        assert.doesNotMatch(
-          answer.text,
-          /\d[\d,]*[\s-]*(?:mi|miles?|km|months?|years?)\b/i,
+        const intervalUnit = /[\s-]*(?:mi|miles?|km|months?|years?)\b/iy;
+        assert.ok(
+          ![...answer.text.matchAll(/\d[\d,]*/g)].some((number) => {
+            intervalUnit.lastIndex = number.index + number[0].length;
+            return intervalUnit.test(answer.text);
+          }),
+          "An unsupported answer must not contain an interval",
         );
         assert.match(
           answer.text,

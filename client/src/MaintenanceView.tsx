@@ -70,7 +70,7 @@ export function MaintenanceView({
               maxLength={2000}
             />
           </label>
-          <button disabled={busy}>
+          <button type="submit" disabled={busy}>
             {busy ? "Checking evidence…" : "Ask CarProof"}
           </button>
         </form>

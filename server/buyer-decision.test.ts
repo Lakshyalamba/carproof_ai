@@ -386,3 +386,15 @@ test("export does not promote buyer corrections to findings and includes support
   ]);
   assert.doesNotMatch(JSON.stringify(result), /31000|MH02AB1234/);
 });
+
+test("service text parsing handles long anchored fields without accepting unrelated work", () => {
+  const whitespace = " ".repeat(24000);
+  const facts = document("invoice", "Completed work: replaced engine oil.");
+  const { excerpt } = facts.facts[0];
+  const page = excerpt.replace("Registration: ", "Registration:" + whitespace);
+  assert.deepEqual(verifyServiceLines(page, page), [
+    "Completed work: replaced engine oil.",
+  ]);
+  const malformed = page.replace(identity, identity + whitespace + "UNRELATED");
+  assert.deepEqual(verifyServiceLines(malformed, malformed), []);
+});

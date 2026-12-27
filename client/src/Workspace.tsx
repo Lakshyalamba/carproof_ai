@@ -598,7 +598,6 @@ export function Workspace({
                 required
                 maxLength={150}
                 placeholder="e.g. The Swift from the dealer"
-                autoFocus
               />
             </label>
             <fieldset>
@@ -640,7 +639,7 @@ export function Workspace({
               >
                 Cancel
               </button>
-              <button disabled={busy}>
+              <button type="submit" disabled={busy}>
                 {busy ? "Creating…" : "Create case"}
               </button>
             </div>
@@ -720,7 +719,9 @@ export function Workspace({
               >
                 Cancel
               </button>
-              <button disabled={busy}>Save corrections</button>
+              <button type="submit" disabled={busy}>
+                Save corrections
+              </button>
             </div>
           </form>
         </Dialog>

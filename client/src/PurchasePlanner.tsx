@@ -116,7 +116,9 @@ export function PurchasePlanner({
               ? `${formatMoney(totals?.extrasMinor ?? 0, currency)} in entered extras. Add a purchase price for a total.`
               : `Estimated purchase budget: ${formatMoney(totals.totalMinor, currency)}`}
         </p>
-        <button disabled={!valid || pending}>Save private estimates</button>
+        <button type="submit" disabled={!valid || pending}>
+          Save private estimates
+        </button>
         {status && <p role="status">{status}</p>}
       </form>
     </details>

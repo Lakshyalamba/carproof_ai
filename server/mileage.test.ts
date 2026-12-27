@@ -230,3 +230,19 @@ test("additional adversarial probes reject coupled qualifiers and preserve adjac
   );
   assert.equal(citedMileage("Odometer (km): 58 000; oil 0W-20", null), 58000);
 });
+
+test("long whitespace and numeric notes retain conservative odometer attribution", () => {
+  const gap = " ".repeat(16000);
+  const date = "2025-06-14";
+  for (const [source, expected] of [
+    [`Service date :${gap}${date} Odometer: 58000 km`, 58000],
+    [`Odometer: 58000 km ${gap}or :${gap}42000 km`, null],
+    [`Odometer: 58000 km (alternative: ${gap}42 000 km)`, null],
+    [
+      `Odometer: 58000 km (note: ${"1, ".repeat(3000)}internal identifiers)`,
+      58000,
+    ],
+  ] as const) {
+    assert.equal(citedMileage(source, date), expected);
+  }
+});

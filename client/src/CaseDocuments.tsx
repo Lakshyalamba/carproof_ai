@@ -74,7 +74,7 @@ export function CaseDocuments({
                 aria-label="PDF file"
               />
             </label>
-            <button disabled={busy || uploading}>
+            <button type="submit" disabled={busy || uploading}>
               {uploading ? "Uploading…" : "Upload evidence"}
             </button>
             {uploading && <progress aria-label="Uploading document" />}

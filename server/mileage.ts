@@ -17,14 +17,40 @@ const uncertainLabel =
   /\b(?:not(?:\s+(?:the|actual|verified|confirmed))?|non[-\s]+actual|estimated|approximate(?:ly)?|unverified|unconfirmed|reported|target|recommended|maximum)(?:\s+(?:total|vehicle|actual))*[\s:/()[\]‐‑–—-]*$/i;
 const uncertainRemainder =
   /^\s*(?:[([,]\s*)?(?:\?|[█*~±]|(?:not\s+(?:(?:the|an?)\s+)?(?:actual|verified|confirmed)|estimated|approx(?:imate(?:ly)?)?\.?|possibly|uncertain|unconfirmed|unverified|interval|recommended|remaining|due|since)\b)/i;
-const alternative =
-  /^\s*(?:[([,;/|‐‑–—-]\s*)?(?:(?:or|to|and|versus|vs\.?|possibly|alternat(?:e|ively)|corrected\s+to|correction|revised\s+to)\s*[:=]?\s+)?(?=\d|[?█*~[])/i;
+const alternativeMarker =
+  /^(?:or|to|and|versus|vs\.?|possibly|alternat(?:e|ively)|corrected\s+to|correction|revised\s+to)(?=[\s:=])/i;
 const prospectiveEvent =
-  /\b(?:next|scheduled|planned|upcoming)\s+(?:service|inspection)(?:\s+date)?\s*[:|]?\s*$/i;
-const distanceInNote =
-  /\b\d[\d, .\u00a0\u202f]*\s*(?:km|kilomet(?:er|re)s?|mi|miles?)\b/i;
-const eventDateLabel =
-  /\b(?:service|invoice|listing|inspection)(?:\s+date)?\s*[:|]?\s*$/i;
+  /\b(?:next|scheduled|planned|upcoming)\s+(?:service|inspection)(?:\s+date)?$/i;
+const eventDateLabel = /\b(?:service|invoice|listing|inspection)(?:\s+date)?$/i;
+
+function nextReading(text: string) {
+  const initial = text.trimStart();
+  const unpunctuated = /^[([,;/|‐‑–—-]/.test(initial)
+    ? initial.slice(1).trimStart()
+    : initial;
+  const marker = alternativeMarker.exec(unpunctuated);
+  let value = unpunctuated;
+  if (marker) {
+    const suffix = unpunctuated.slice(marker[0].length);
+    const trimmed = suffix.trimStart();
+    const separator = /^[:=]/.test(trimmed);
+    const after = separator ? trimmed.slice(1) : suffix;
+    value = after.trimStart();
+    if (value.length === after.length) return null;
+  }
+  return /^[\d?█*~[]/.test(value) ? value : null;
+}
+
+function distanceInNote(note: string) {
+  for (const unit of note.matchAll(/(?:km|kilomet(?:er|re)s?|mi|miles?)\b/gi)) {
+    let start = unit.index;
+    while (start > 0 && /\s/.test(note[start - 1])) start--;
+    const end = start;
+    while (start > 0 && /[\d, .\u00a0\u202f]/.test(note[start - 1])) start--;
+    if (/\b\d/.test(note.slice(Math.max(0, start - 1), end))) return true;
+  }
+  return false;
+}
 
 type Rejection = "non-total" | "ambiguous" | "unsupported";
 type MileageResult = { km: number } | { reason: Rejection };
@@ -71,22 +97,17 @@ function hasCompetingReading(
 ): boolean {
   let candidateText = remainder;
   while (candidateText) {
-    const continuation = candidateText.match(alternative);
+    const continuation = nextReading(candidateText);
     if (!continuation) {
       const note = candidateText.match(/^\s*[([]([^\])]*)/);
       return (
         uncertainRemainder.test(candidateText) ||
-        !!(note && distanceInNote.test(note[1]))
+        !!(note && distanceInNote(note[1]))
       );
     }
-    const value = measure(
-      candidateText.slice(continuation[0].length),
-      headerUnit,
-    );
+    const value = measure(continuation, headerUnit);
     if (!value || value.km !== km) return true;
-    candidateText = candidateText
-      .slice(continuation[0].length + value.length)
-      .replace(/^\s*[)\]]/, "");
+    candidateText = continuation.slice(value.length).replace(/^\s*[)\]]/, "");
   }
   return false;
 }
@@ -113,7 +134,11 @@ function readings(text: string): Reading[] {
       hasCompetingReading(body.slice(primary.length), primary.km, headerUnit);
     const date = dates[dateIndex - 1];
     const eventPrefix = date
-      ? text.slice(Math.max(0, date.index - 40), date.index)
+      ? text
+          .slice(Math.max(0, date.index - 40), date.index)
+          .trimEnd()
+          .replace(/[:|]$/, "")
+          .trimEnd()
       : "";
     const location = {
       start,
