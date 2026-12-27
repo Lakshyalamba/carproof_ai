@@ -641,3 +641,83 @@
     color: var(--muted);
   }
 }
+
+@media screen {
+  .case-list-actions,
+  .comparison-panel > .sectionhead {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .comparison-grid,
+  .cost-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+    gap: 12px;
+  }
+  .comparison-grid .card {
+    min-width: 0;
+    padding: 16px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .comparison-grid dt {
+    font-weight: 650;
+    margin-top: 12px;
+  }
+  .comparison-grid dd {
+    margin: 3px 0;
+    overflow-wrap: anywhere;
+  }
+  .comparison-panel fieldset,
+  .buyer-planning {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 16px;
+    margin: 16px 0;
+  }
+  .report-evidence-summary {
+    margin-block: 20px;
+  }
+  .report-evidence-summary table {
+    width: 100%;
+  }
+  .report-evidence-summary caption {
+    text-align: left;
+    font-weight: 650;
+  }
+  .report-evidence-summary :is(th, td) {
+    text-align: left;
+    border-bottom: 1px solid var(--line);
+    padding: 8px;
+    overflow-wrap: anywhere;
+  }
+  .report-evidence-summary .citation {
+    margin: 2px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media print {
+  .report-evidence-summary table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .report-evidence-summary thead {
+    display: table-header-group;
+  }
+  .report-evidence-summary :is(tr, li) {
+    break-inside: avoid;
+  }
+  .report-evidence-summary :is(th, td) {
+    text-align: left;
+    border-bottom: 1px solid #b5b5b5;
+    padding: 5pt;
+  }
+  .report-evidence-summary :is(h3, h4, caption) {
+    break-after: avoid;
+  }
+  .report-cost-summary {
+    break-inside: avoid;
+  }
+}

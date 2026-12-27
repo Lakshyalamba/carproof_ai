@@ -1,3 +1,4 @@
+import type { PurchasePlan } from "../../server/purchase-money";
 import type { VehicleIntelligence } from "../../server/vehicle-intelligence";
 import type { runAnswer } from "../../server/agent";
 import type { ReferenceCitation } from "../../server/reference-citations";
@@ -10,6 +11,7 @@ export type CaseDetail = {
   findings: Finding[];
   evidenceVersion?: string;
   intelligence?: VehicleIntelligence;
+  purchasePlan?: PurchasePlan;
 };
 export type SavedAnswer = { id: string; question: string };
 export type MaintenanceAnswer = Awaited<ReturnType<typeof runAnswer>>;

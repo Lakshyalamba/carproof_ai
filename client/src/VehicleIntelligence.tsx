@@ -88,11 +88,15 @@ export function VehicleIntelligence({
   open,
   openReference,
   openReport,
+  onConfirm,
+  busy,
 }: {
   analysis: Analysis;
   open: OpenCitation;
   openReference: (url: string) => void;
   openReport: () => void;
+  onConfirm?: (id: string, confirmed: boolean) => void;
+  busy?: boolean;
 }) {
   const remaining = analysis.actions.filter((item) => !item.addressed);
   return (
@@ -211,22 +215,103 @@ export function VehicleIntelligence({
             · {source.variant} · {source.section}
           </button>
         ))}
-        {!analysis.service.length && (
+        {analysis.maintenance.schedule.map((row) => (
+          <article
+            className="investigation-action"
+            key={row.component + row.action}
+          >
+            <h3>
+              {row.component} · {row.action}
+            </h3>
+            <p>
+              {row.synthetic ? "Synthetic schedule" : "Applicable reference"} ·{" "}
+              {row.status}. Assessed {dateLabel(row.asOf)}.
+            </p>
+            <p>
+              Prior service {dateLabel(row.baselineDate)}
+              {row.baselineKm !== null &&
+                ` at ${row.baselineKm.toLocaleString()} km`}
+              . Latest record {row.latest.km.toLocaleString()} km ·{" "}
+              {dateLabel(row.latest.date)}.
+            </p>
+            <p>
+              Follow-up interval{" "}
+              {[
+                row.distanceInterval &&
+                  `${row.distanceInterval.amount.toLocaleString()} ${row.distanceInterval.unit === "mile" ? "mi" : "km"}`,
+                row.intervalMonths !== null && `${row.intervalMonths} months`,
+              ]
+                .filter(Boolean)
+                .join(" or ")}
+            </p>
+            {row.mileageThreshold !== null && (
+              <p>
+                Mileage threshold {row.mileageThreshold.toLocaleString()} km ·{" "}
+                {Math.abs(row.remainingKm ?? 0).toLocaleString()} km{" "}
+                {(row.remainingKm ?? 0) < 0 ? "past threshold" : "remaining"}
+              </p>
+            )}
+            {row.dateThreshold && (
+              <p>
+                Date threshold {dateLabel(row.dateThreshold)} ·{" "}
+                {Math.abs(row.remainingDays ?? 0)} days{" "}
+                {(row.remainingDays ?? 0) < 0 ? "past threshold" : "remaining"}
+              </p>
+            )}
+            {row.whicheverFirst && <p>Use whichever threshold comes first.</p>}
+            <Sources
+              items={[row.baseline, ...row.mileageEvidence]}
+              open={open}
+            />
+            {row.reference.url && (
+              <button
+                className="source-action"
+                onClick={() => openReference(row.reference.url!)}
+              >
+                Open schedule reference
+              </button>
+            )}
+          </article>
+        ))}
+        {!analysis.structuredService.length && (
           <p>No readable service documents have been provided.</p>
         )}
         <ul className="intelligence-rows">
-          {analysis.service.map((event, index) => (
-            <li key={index}>
+          {analysis.structuredService.map((event) => (
+            <li key={event.id}>
               <div>
                 <strong>{dateLabel(event.date)}</strong> ·{" "}
-                {event.status === "mentioned"
-                  ? "Mentioned in service record"
-                  : "Work unknown"}
-                {event.items.length > 0 && (
-                  <small>{event.items.join(", ")}</small>
+                {
+                  {
+                    mentioned: "Mentioned in service record",
+                    unknown: "Work unknown",
+                    recommended: "Recommended service",
+                    "documented-completed": "Documented completed service",
+                    "documented-inspection": "Documented inspection",
+                  }[event.status]
+                }
+                <small>
+                  {[event.action, event.component].filter(Boolean).join(" ")}
+                  {event.review && " · Review required"}
+                </small>
+                {event.buyerConfirmed && (
+                  <small>
+                    Buyer-confirmed service · separate from document evidence
+                  </small>
                 )}
               </div>
               <Sources items={[event.source]} open={open} />
+              {onConfirm && event.component && (
+                <button
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => onConfirm(event.id, !event.buyerConfirmed)}
+                >
+                  {event.buyerConfirmed
+                    ? "Remove buyer confirmation"
+                    : "Confirm service as buyer"}
+                </button>
+              )}
             </li>
           ))}
         </ul>

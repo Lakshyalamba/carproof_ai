@@ -1,3 +1,4 @@
+import { CaseComparison } from "./CaseComparison";
 import { useCaseData } from "./useCaseData";
 import React, { useEffect, useRef, useState } from "react";
 import type { Case, Citation } from "../../server/domain";
@@ -43,6 +44,7 @@ export function Workspace({
   user: { id: string; email: string; emailVerified: boolean } | null;
   signOut: () => void;
 }) {
+  const [comparing, setComparing] = useState(false);
   const [id, setId] = useState(
       new URLSearchParams(location.search).get("case") ||
         (demoMode ? "mileage" : ""),
@@ -88,7 +90,7 @@ export function Workspace({
     },
     evidenceChanged() {
       setReply(null);
-      setReference(null);
+      dismissReference();
     },
     detailLoaded(detail) {
       setPreview((current) =>
@@ -113,6 +115,7 @@ export function Workspace({
     location.pathname !== "/demo" &&
     location.pathname !== "/demo/";
   function switchView(next: View) {
+    dismissReference();
     setView(next);
     history.replaceState(
       null,
@@ -121,6 +124,8 @@ export function Workspace({
     );
   }
   function choose(c: Case) {
+    dismissReference();
+    setComparing(false);
     selected.current = c.id;
     setId(c.id);
     setError("");
@@ -129,7 +134,10 @@ export function Workspace({
   }
   useEffect(() => {
     const nav = () => {
-      if (location.hash !== "#workspace") setView(viewFromUrl());
+      if (location.hash !== "#workspace") {
+        dismissReference();
+        setView(viewFromUrl());
+      }
     };
     window.addEventListener("hashchange", nav);
     return () => window.removeEventListener("hashchange", nav);
@@ -167,8 +175,12 @@ export function Workspace({
       </button>
     );
   }
-  function openReference(url: string) {
+  function dismissReference() {
     referenceRequest.current?.abort();
+    setReference(null);
+  }
+  function openReference(url: string) {
+    dismissReference();
     const controller = new AbortController();
     referenceRequest.current = controller;
     const target = selected.current;
@@ -359,14 +371,27 @@ export function Workspace({
           </div>
         )}
         {view === "cases" ? (
-          <CaseList
-            cases={cases}
-            caseDocuments={caseDocuments}
-            loading={loading}
-            publicDemo={publicDemo}
-            createCase={() => setShowNew(true)}
-            choose={choose}
-          />
+          !publicDemo && comparing ? (
+            <CaseComparison
+              cases={cases}
+              close={() => setComparing(false)}
+              open={choose}
+            />
+          ) : (
+            <CaseList
+              cases={cases}
+              caseDocuments={caseDocuments}
+              loading={loading}
+              publicDemo={publicDemo}
+              createCase={() => setShowNew(true)}
+              choose={choose}
+              compare={
+                !publicDemo && cases.length >= 2
+                  ? () => setComparing(true)
+                  : undefined
+              }
+            />
+          )
         ) : (
           <>
             {loading && !data ? (
@@ -464,6 +489,9 @@ export function Workspace({
                     onCitation={setPreview}
                     onReference={openReference}
                     onInvestigation={() => switchView("maintenance")}
+                    analysis={data.intelligence}
+                    purchasePlan={data.purchasePlan}
+                    onPlanSave={() => void refresh()}
                   />
                 ) : view === "overview" ? (
                   <>
@@ -481,6 +509,19 @@ export function Workspace({
                         open={setPreview}
                         openReference={openReference}
                         openReport={() => switchView("report")}
+                        onConfirm={
+                          publicDemo
+                            ? undefined
+                            : (recordId, confirmed) => {
+                                void act(async () => {
+                                  await api(
+                                    `/cases/${id}/service-confirmations/${recordId}`,
+                                    { ...json({ confirmed }), method: "PUT" },
+                                  );
+                                });
+                              }
+                        }
+                        busy={busy}
                       />
                     )}
                   </>
@@ -687,7 +728,7 @@ export function Workspace({
       {reference && (
         <Dialog
           title="Maintenance source"
-          onClose={() => setReference(null)}
+          onClose={dismissReference}
           className="reference-dialog"
         >
           <Badge tone={reference.synthetic ? "amber" : "blue"}>
