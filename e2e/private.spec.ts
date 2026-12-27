@@ -1,0 +1,76 @@
+import { inspectPdf } from "../server/pdf-parser";
+import { test, expect } from "@playwright/test";
+import { testPdf } from "../scripts/test-pdf";
+const url = "http://127.0.0.1:3216";
+test("verified session, review, buyer correction and deletion", async ({
+  page,
+  context,
+  request,
+}) => {
+  expect((await request.get(url + "/api/cases")).status()).toBe(401);
+  await context.addCookies([
+    { name: "fixture", value: "buyer", url, httpOnly: true },
+  ]);
+  await page.goto(url);
+  const button = (name: string | RegExp) => page.getByRole("button", { name });
+  await button("Create case").first().click();
+  for (const [label, value] of Object.entries({
+    "Case name": "Synthetic review",
+    Make: "Maruti Suzuki",
+    Model: "Swift",
+    Year: "2019",
+    Variant: "Petrol",
+  }))
+    await page.getByRole("dialog").getByLabel(label).fill(value);
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Create case" })
+    .click();
+  await button(/^Documents/).click();
+  await page.getByLabel("PDF file").setInputFiles({
+    name: "service.pdf",
+    mimeType: "application/pdf",
+    buffer: await testPdf(
+      1,
+      "Synthetic service 2025-06-14 MH02AB1234 odometer 58000 km",
+    ),
+  });
+  await button("Upload evidence").click();
+  await expect(page.getByText(/Upload received/)).toBeVisible();
+  await expect(page.getByText(/58,000 km/).first()).toBeVisible();
+  await button(/Review page/).click();
+  await expect(
+    page.getByRole("img", { name: "service.pdf · page 1" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await button("Correct fields").click();
+  await page.getByLabel("Odometer (km)").fill("59000");
+  await button("Save corrections").click();
+  await expect(page.getByText(/Mileage entered by buyer/)).toBeVisible();
+  await button(/^Buyer Report$/).click();
+  await expect(button("Preview printable report")).toBeVisible();
+  await page
+    .getByRole("textbox", { name: /Private note/ })
+    .first()
+    .fill("PRIVATE_SENTINEL");
+  const printed = (await inspectPdf(await page.pdf({ format: "A4" })))
+    .map((p) => p.text)
+    .join(" ");
+  expect(printed).toContain("Swift");
+  expect(printed).not.toContain("PRIVATE_SENTINEL");
+  expect(printed).not.toMatch(/59,?000 km/);
+  const id = new URL(page.url()).searchParams.get("case");
+  expect(id).toBeTruthy();
+  expect((await request.get(url + "/api/cases/" + id)).status()).toBe(401);
+  await button("Delete case").click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Delete case", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Your investigations" }),
+  ).toBeVisible();
+  expect((await context.request.get(url + "/api/cases/" + id)).status()).toBe(
+    404,
+  );
+});

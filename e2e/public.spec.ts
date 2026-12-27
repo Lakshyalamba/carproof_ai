@@ -1,0 +1,150 @@
+import { test, expect, type Page } from "@playwright/test";
+import { inspectPdf } from "../server/pdf-parser";
+
+async function rendered(page: Page, name: string, scan: boolean) {
+  const image = page.getByRole("img", { name });
+  await expect(image).toBeVisible();
+  const pixels = await image.evaluate((element: HTMLCanvasElement) => {
+    const { width, height } = element;
+    const rgba = element
+      .getContext("2d")!
+      .getImageData(0, 0, width, height).data;
+    let ink = 0,
+      header = 0,
+      reading = 0;
+    for (let i = 0; i < rgba.length; i += 4) {
+      if (rgba[i + 3] < 200 || rgba[i] > 130) continue;
+      ink++;
+      const x = ((i / 4) % width) / width,
+        y = Math.floor(i / 4 / width) / height;
+      if (y < 0.09 && rgba[i + 1] > rgba[i] + 20) header++;
+      if (y > 0.38 && y < 0.42 && x > 0.27 && x < 0.5) reading++;
+    }
+    return {
+      ink,
+      header: header / (height * width),
+      reading,
+      width: element.getBoundingClientRect().width,
+    };
+  });
+  expect(pixels.width).toBeGreaterThan(250);
+  expect(pixels.ink).toBeGreaterThan(500);
+  if (scan) {
+    expect(pixels.header).toBeGreaterThan(0.05);
+    expect(pixels.reading).toBeGreaterThan(100);
+  } else expect(pixels.header).toBeLessThan(0.01);
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.goto("/demo?case=mileage");
+  await expect(
+    page.getByRole("heading", { name: /mileage records disagree/i }),
+  ).toBeVisible();
+});
+test("timeline and original evidence", async ({ page, request }) => {
+  await page.reload();
+  await expect(page.getByText("Evidence timeline")).toBeVisible();
+  await expect(page.getByText("38,000 km").first()).toBeVisible();
+  await page
+    .getByRole("button", {
+      name: /View source page: scanned-invoice.pdf, page 2/,
+    })
+    .click();
+  await rendered(page, "scanned-invoice.pdf · page 2", true);
+  const select = page.getByLabel("Evidence page");
+  await select.selectOption("mileage-listing:1");
+  await rendered(page, "listing.pdf · page 1", false);
+  const response = await request.get("/api/documents/mileage-listing/file");
+  expect((await inspectPdf(await response.body()))[0].text).toMatch(/42,?000/);
+  await page.keyboard.press("Escape");
+  await expect(select).toBeHidden();
+});
+test("unavailable evidence retains a retry path", async ({ page }, info) => {
+  const url = "**/api/documents/mileage-service/file";
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(url, async (route) => {
+    await held;
+    await route.fulfill({ status: 503 });
+  });
+  await page.getByRole("button", { name: /View source page: scanned/ }).click();
+  try {
+    await expect(
+      page.getByRole("dialog").locator('[aria-busy="true"]'),
+    ).toHaveCount(1);
+    if (info.project.name === "desktop")
+      await expect(page.getByText(/Loading source page/)).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("alert")).toContainText("Unable to display");
+  await page.unroute(url);
+  await page.getByRole("button", { name: "Retry preview" }).click();
+  await rendered(page, "scanned-invoice.pdf · page 2", true);
+});
+test("read-only answers respect component scope", async ({ page, request }) => {
+  expect((await request.delete("/api/cases/mileage")).status()).toBe(403);
+  await page.getByRole("button", { name: "Maintenance Q&A" }).click();
+  await expect(page.getByText(/Sample answers use synthetic/)).toBeVisible();
+  const ask = async (question: string) => {
+    await page.getByLabel("Question", { exact: true }).fill(question);
+    await page.getByRole("button", { name: "Ask CarProof" }).click();
+  };
+  await ask("What maintenance might be due?");
+  await expect(page.getByText(/10,000 km/).first()).toBeVisible();
+  await ask("When is timing belt maintenance due?");
+  await expect(
+    page.getByText(/do not cover the requested component/),
+  ).toBeVisible();
+  await expect(page.getByText(/10,000 km/)).toHaveCount(0);
+});
+test("buyer report and Chromium print", async ({ page }, info) => {
+  await page.getByRole("button", { name: "Buyer Report", exact: true }).click();
+  await expect(page.getByText(/older invoice shows 58,000 km/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Open scanned-invoice.pdf/ }).first(),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Preview printable report" }).click();
+  await page.evaluate(() => {
+    window.print = () => {
+      document.title = "Print invoked";
+    };
+  });
+  await page.getByRole("button", { name: "Print / save PDF" }).click();
+  await expect(page).toHaveTitle("Print invoked");
+  const pdf = await page.pdf({
+    format: "A4",
+    path: info.outputPath("buyer.pdf"),
+  });
+  const pages = await inspectPdf(pdf);
+  const text = pages
+    .map((p) => p.text)
+    .join(" ")
+    .replace(/\s+/g, " ");
+  for (const expected of [
+    "Swift",
+    "58,000 km",
+    "42,000 km",
+    "Can you explain",
+    "scanned-invoice.pdf · page 2",
+    "listing.pdf · page 1",
+    "Document coverage",
+  ])
+    expect(text).toContain(expected);
+  expect(text).not.toMatch(/99,999 km|timing belt|10,000 km/i);
+  if (info.project.name === "desktop") {
+    // Stress pagination with repeated synthetic source sections only in this tab.
+    await page.getByText(/older invoice shows 58,000 km/).evaluate((el) => {
+      const section = el.closest("article") || el.parentElement!;
+      for (let i = 0; i < 12; i++) section.after(section.cloneNode(true));
+    });
+    const long = await inspectPdf(await page.pdf({ format: "A4" }));
+    expect(long.length).toBeGreaterThan(1);
+    expect(
+      long
+        .map((p) => p.text)
+        .join(" ")
+        .match(/Can you explain/g),
+    ).toHaveLength(13);
+  }
+});

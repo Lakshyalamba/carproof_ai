@@ -20,3 +20,6 @@ data/demo-store.json
 data/demo-store.json.tmp
 
 release/
+
+test-results/
+playwright-report/

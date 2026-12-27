@@ -28,9 +28,24 @@ The app is a working hosted beta. Email readiness remains a launch blocker; pass
 
 ## Release verification
 
-The [pull request workflow](.github/workflows/release-verification.yml) uses Node 24, matching both Docker images, and installs the locked dependencies with `npm ci`. It runs lint, type checking, the full test suite, and the seeded, RAG, scan and read-only portfolio demo evaluations. `npm run build:portfolio` runs the production `npm run build` once and packages the synthetic fixtures for the portfolio check. The socket-based tests and HTTP evaluations use local listeners. The workflow requires no Gemini, Neon, S3 or SMTP credentials.
+The [verification workflow](.github/workflows/release-verification.yml) checks pushes and pull requests on Node 24.24.0. See [CI and quality gates](docs/CI_AND_QUALITY_GATES.md) for local results, diagnostics and proposed merge requirements. Hosted verification of these changes is pending.
 
-Local verification passed on Node 24.24.0 in a temporary checkout without provider credentials. `npm ci`, lint, type checking, all 88 automated tests, the seeded demo (3 cases), demo RAG (4 cases), demo scans (4 cases), the production build and the read-only portfolio evaluation passed. The previously blocked loopback tests for auth isolation, Buyer Reports, the S3 stub and the public demo ran and passed. The packaged portfolio contained only synthetic reference data.
+Run from a disposable checkout without an environment file. Seeding writes synthetic local data. The final two commands require Docker. Chromium requires its system libraries on Linux.
+
+```bash
+export DEMO_MODE=true PUBLIC_DEMO=false
+npm ci
+npm run lint && npm run typecheck && npm test
+npm run seed && npm run evaluate
+npm run evaluate:rag -- --demo
+npm run evaluate:scans -- --demo
+npm run build:portfolio
+npx playwright install chromium --only-shell
+npm run test:browser
+npm audit --audit-level=high
+bash e2e/security.sh
+npm run verify:images
+```
 
 The opt-in [Ford Model TT pilot](data/maintenance-pilot.json) uses two passages from Ford's 1919 U.S. manual. With development Gemini and Neon credentials configured, run `DEMO_MODE=false npm run ingest -- --pilot`, then `DEMO_MODE=false npm run evaluate:rag:pilot`. The evaluator selects the dedicated pilot dataset and checks the matching, wrong and missing variant cases.
 
