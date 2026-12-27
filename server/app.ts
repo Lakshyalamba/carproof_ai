@@ -26,6 +26,13 @@ import {
 } from "./store";
 import { type Case, type Doc, FactSchema, findings } from "./domain";
 import { extract } from "./providers";
+import { PurchasePlanSchema } from "./purchase-plan";
+import { serviceRecords } from "./service-planning";
+import {
+  ComparisonIds,
+  compareOwnedCases,
+  investigationExport,
+} from "./buyer-decision";
 import { investigateVehicle } from "./vehicle-intelligence";
 import { normalizeFact, MAX_PDF_PAGES } from "./document-extraction";
 import { answer, search } from "./agent";
@@ -52,7 +59,12 @@ import { useQuota, UsageError, type ExtractionLease } from "./usage";
 import { resolveReference } from "./reference-citations";
 await mkdir("uploads", { recursive: true });
 // Only the report route checks evidence freshness before returning guidance.
-function caseSummary({ buyerReport, ...vehicle }: Case) {
+function caseSummary({
+  buyerReport,
+  purchasePlan: _plan,
+  serviceConfirmations: _confirmations,
+  ...vehicle
+}: Case) {
   return buyerReport
     ? { ...vehicle, buyerReport: { progress: buyerReport.progress } }
     : vehicle;
@@ -320,6 +332,74 @@ export function createApp(
     await createCase(c);
     res.status(201).json(c);
   });
+  app.get("/api/cases/compare", async (req, res) => {
+    if (publicDemo) {
+      res.sendStatus(404);
+      return;
+    }
+    const ids = ComparisonIds.parse(
+      typeof req.query.ids === "string" ? req.query.ids.split(",") : [],
+    );
+    const state = await read(ids);
+    res
+      .set("Cache-Control", "no-store")
+      .json(
+        compareOwnedCases(
+          ids,
+          state.cases,
+          state.documents,
+          workspaceOwner(),
+          demo,
+        ),
+      );
+  });
+  app.put("/api/cases/:id/purchase-plan", async (req, res) => {
+    const value = PurchasePlanSchema.parse(req.body);
+    await updateOwnedCase(req.params.id as string, (c) => {
+      c.purchasePlan = value;
+    });
+    res.json({ ok: true });
+  });
+  app.put(
+    "/api/cases/:id/service-confirmations/:recordId",
+    async (req, res) => {
+      const { confirmed } = z
+        .strictObject({ confirmed: z.boolean() })
+        .parse(req.body);
+      await updateOwnedCase(req.params.id as string, (c, docs) => {
+        const available = serviceRecords(c, docs);
+        const id = req.params.recordId as string;
+        if (!available.some((record) => record.id === id))
+          throw Object.assign(Error("Service evidence not found"), {
+            status: 404,
+          });
+        const ids = new Set(available.map((record) => record.id));
+        const existing = new Set(
+          c.serviceConfirmations?.filter((key) => ids.has(key)),
+        );
+        if (confirmed) existing.add(id);
+        else existing.delete(id);
+        if (existing.size > 100)
+          throw Object.assign(Error("Service confirmation limit reached"), {
+            status: 400,
+          });
+        c.serviceConfirmations = [...existing];
+      });
+      res.json({ ok: true });
+    },
+  );
+  app.get("/api/cases/:id/export", async (req, res) => {
+    const state = await read(req.params.id as string);
+    const c = requireOwnedCase(
+      state.cases,
+      req.params.id as string,
+      workspaceOwner(),
+    );
+    res
+      .set("Cache-Control", "no-store")
+      .attachment("carproof-investigation.json")
+      .json(investigationExport(c, state.documents, demo));
+  });
   app.get("/api/cases/:id", async (req, res) => {
     const s = await read(req.params.id as string),
       c = s.cases.find((c) => c.id === req.params.id);
@@ -334,6 +414,9 @@ export function createApp(
       documents: documents.map(documentView),
       findings: baseline,
       intelligence: investigateVehicle(c, documents, demo, baseline),
+      ...(!publicDemo && c.purchasePlan
+        ? { purchasePlan: c.purchasePlan }
+        : {}),
       evidenceVersion: evidenceVersion(c, documents),
     });
   });

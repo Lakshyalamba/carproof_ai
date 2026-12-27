@@ -23,22 +23,28 @@ export type Store = {
 async function readSql(
   client: Pick<PoolClient, "query">,
   owner: string,
-  caseId?: string,
+  caseId?: string | string[],
   summary = false,
   projectMileage = true,
 ): Promise<Store> {
+  const filter = (column: string) =>
+    Array.isArray(caseId)
+      ? `AND ${column}=ANY($2::text[])`
+      : caseId
+        ? `AND ${column}=$2`
+        : "";
   const cases = await client.query(
-    `SELECT owner_id,${summary ? "payload - 'buyerReport' AS payload" : "payload"} FROM app_cases WHERE owner_id=$1 AND deleted_at IS NULL ${caseId ? "AND id=$2" : ""} ORDER BY id`,
+    `SELECT owner_id,${summary ? "payload - 'buyerReport' AS payload" : "payload"} FROM app_cases WHERE owner_id=$1 AND deleted_at IS NULL ${filter("id")} ORDER BY id`,
     caseId ? [owner, caseId] : [owner],
   );
   const docs = await client.query(
-    `SELECT d.payload, CASE WHEN j.document_id IS NOT NULL THEN jsonb_build_object('state',j.state,'attempts',j.attempts,'maxAttempts',j.max_attempts,'retryAt',j.available_at,'error',j.error) END AS job FROM app_documents d JOIN app_cases c ON c.id=d.case_id LEFT JOIN extraction_jobs j ON j.document_id=d.id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND d.deleted_at IS NULL ${caseId ? "AND c.id=$2" : ""} ORDER BY d.id`,
+    `SELECT d.payload, CASE WHEN j.document_id IS NOT NULL THEN jsonb_build_object('state',j.state,'attempts',j.attempts,'maxAttempts',j.max_attempts,'retryAt',j.available_at,'error',j.error) END AS job FROM app_documents d JOIN app_cases c ON c.id=d.case_id LEFT JOIN extraction_jobs j ON j.document_id=d.id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND d.deleted_at IS NULL ${filter("c.id")} ORDER BY d.id`,
     caseId ? [owner, caseId] : [owner],
   );
   const facts = summary
     ? { rows: [] }
     : await client.query(
-        `SELECT f.document_id,f.fact FROM extracted_facts f JOIN app_documents d ON d.id=f.document_id JOIN app_cases c ON c.id=d.case_id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND d.deleted_at IS NULL ${caseId ? "AND c.id=$2" : ""} ORDER BY f.document_id,f.fact_index`,
+        `SELECT f.document_id,f.fact FROM extracted_facts f JOIN app_documents d ON d.id=f.document_id JOIN app_cases c ON c.id=d.case_id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND d.deleted_at IS NULL ${filter("c.id")} ORDER BY f.document_id,f.fact_index`,
         caseId ? [owner, caseId] : [owner],
       );
   return {
@@ -55,7 +61,10 @@ async function readSql(
     }),
   };
 }
-export async function read(caseId?: string, summary = false): Promise<Store> {
+export async function read(
+  caseId?: string | string[],
+  summary = false,
+): Promise<Store> {
   if (!demo) {
     if (!pool) throw Error("DATABASE_URL is required for live persistence");
     const client = await pool.connect();
