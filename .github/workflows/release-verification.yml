@@ -28,6 +28,7 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:staging-budget
       - run: npm run seed
       - run: npm run evaluate
       - name: Synthetic RAG and adversarial maintenance
