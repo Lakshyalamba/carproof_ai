@@ -17,6 +17,7 @@ export function createPoller(options: {
     active = false;
   let timer: unknown, controller: AbortController | undefined;
   const waiters: (() => void)[] = [];
+  let currentWaiters: (() => void)[] = [];
   const clear = () => {
     if (timer !== undefined) cancel(timer);
     timer = undefined;
@@ -27,7 +28,7 @@ export function createPoller(options: {
     clear();
     const fullRun = full || fullRequested;
     fullRequested = false;
-    const currentWaiters = fullRun ? waiters.splice(0) : [];
+    currentWaiters = fullRun ? waiters.splice(0) : [];
     controller = new AbortController();
     try {
       active = await options.run(fullRun, controller.signal);
@@ -36,7 +37,7 @@ export function createPoller(options: {
     } finally {
       // Transport errors back off; run owns user-facing messages.
       running = false;
-      for (const done of currentWaiters) done();
+      for (const done of currentWaiters.splice(0)) done();
       if (!stopped && fullRequested && options.visible()) void pump(true);
       else if (!stopped && active && options.visible())
         timer = schedule(
@@ -70,6 +71,7 @@ export function createPoller(options: {
       stopped = true;
       clear();
       controller?.abort();
+      for (const done of currentWaiters.splice(0)) done();
       for (const done of waiters.splice(0)) done();
     },
   };

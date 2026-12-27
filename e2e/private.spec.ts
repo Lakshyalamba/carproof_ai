@@ -74,3 +74,69 @@ test("verified session, review, buyer correction and deletion", async ({
     404,
   );
 });
+
+test("switching cases cancels the previous detail request", async ({
+  page,
+  context,
+}) => {
+  await context.addCookies([
+    { name: "fixture", value: "buyer", url, httpOnly: true },
+  ]);
+  const ids: string[] = [];
+  const headers = { Origin: url };
+  try {
+    for (const model of ["First vehicle", "Second vehicle"]) {
+      const response = await context.request.post(url + "/api/cases", {
+        headers,
+        data: {
+          name: model,
+          make: "Synthetic",
+          model,
+          year: 2019,
+          variant: "Petrol",
+        },
+      });
+      expect(response.ok()).toBeTruthy();
+      ids.push((await response.json()).id);
+    }
+    let release!: () => void;
+    let intercepted!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      intercepted = resolve;
+    });
+    await page.route(url + "/api/cases/" + ids[0], async (route) => {
+      const response = await route.fetch();
+      intercepted();
+      await held;
+      await route.fulfill({ response });
+    });
+    await page.goto(url + "/?case=" + ids[0]);
+    try {
+      await started;
+      const failed = page.waitForEvent(
+        "requestfailed",
+        (req) => req.url() === url + "/api/cases/" + ids[0],
+      );
+      await page
+        .getByRole("navigation", { name: "Vehicle cases" })
+        .getByRole("button", { name: /Second vehicle/ })
+        .click();
+      await failed;
+      await expect(
+        page.getByRole("heading", { name: /Synthetic Second vehicle/ }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: /Synthetic First vehicle/ }),
+      ).toHaveCount(0);
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  } finally {
+    for (const id of ids)
+      await context.request.delete(url + "/api/cases/" + id, { headers });
+  }
+});

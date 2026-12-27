@@ -109,7 +109,9 @@ export function BuyerReport({
       visible: () => !document.hidden,
       run: async (_full, signal) => {
         try {
-          const value = await api(`/cases/${caseId}/report`, { signal });
+          const value = await api<Report>(`/cases/${caseId}/report`, {
+            signal,
+          });
           if (active && !signal.aborted) {
             setReport(value);
             setError("");
