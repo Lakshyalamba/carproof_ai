@@ -225,3 +225,86 @@ test("vehicle intelligence exposes sourced progression, evidence gaps and the ex
     0,
   );
 });
+
+test("public export is fixture-only and comparison and planning are unavailable", async ({
+  page,
+  request,
+}) => {
+  expect(
+    (await request.get("/api/cases/compare?ids=mileage,private-id")).status(),
+  ).toBe(404);
+  expect((await request.get("/api/cases/private-id/export")).status()).toBe(
+    404,
+  );
+  expect(
+    (
+      await request.put("/api/cases/mileage/purchase-plan", {
+        data: { currency: "USD", amounts: {} },
+      })
+    ).status(),
+  ).toBe(403);
+  expect(
+    (
+      await request.put("/api/cases/mileage/service-confirmations/unknown", {
+        data: { confirmed: true },
+      })
+    ).status(),
+  ).toBe(403);
+  await page.getByRole("button", { name: "Buyer Report", exact: true }).click();
+  await expect(
+    page.getByRole("link", { name: "Export investigation JSON" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Purchase cost planning", { exact: true }),
+  ).toHaveCount(0);
+  const response = await request.get("/api/cases/mileage/export");
+  expect(response.ok()).toBeTruthy();
+  const data = await response.json();
+  expect(data.schemaVersion).toBe(1);
+  expect(
+    data.mileage.flatMap((group: { observations: { km: number }[] }) =>
+      group.observations.map((observation) => observation.km),
+    ),
+  ).toEqual(expect.arrayContaining([58000, 42000]));
+  expect(JSON.stringify(data)).not.toMatch(/purchasePlan|upload\/|"excerpt"/);
+});
+
+test("leaving maintenance cancels a pending source preview", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Maintenance Q&A" }).click();
+  await page.getByRole("button", { name: "Ask CarProof" }).click();
+  const source = page
+    .getByRole("button", { name: /View supporting source/ })
+    .first();
+  await expect(source).toBeVisible();
+  let release!: () => void;
+  let watched!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    watched = resolve;
+  });
+  const matcher = "**/api/cases/mileage/answers/*/references/*";
+  await page.route(matcher, async (route) => {
+    watched();
+    await held;
+    await route.abort().catch(() => {});
+  });
+  try {
+    await source.click();
+    await started;
+    const cancelled = page.waitForEvent("requestfailed", (req) =>
+      req.url().includes("/references/"),
+    );
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await cancelled;
+    await expect(
+      page.getByRole("dialog", { name: "Maintenance source" }),
+    ).toHaveCount(0);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
