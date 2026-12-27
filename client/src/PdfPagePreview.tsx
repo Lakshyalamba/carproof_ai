@@ -118,7 +118,7 @@ export function PdfPagePreview({
             <option value={2}>200%</option>
           </select>
         </label>
-        <span role="status">
+        <span className="pdf-render-status" role="status">
           {state === "loading"
             ? "Loading source page…"
             : state === "ready"

@@ -91,6 +91,13 @@ export function CaseOverview({
                       {f.identity || "Vehicle identifier unknown"} ·{" "}
                       {f.items.join(", ") || "No service work documented"}
                     </p>
+                    {(f.mileageProvenance === "buyer" || f.corrected) && (
+                      <p className="fact-provenance">
+                        {f.mileageProvenance === "buyer"
+                          ? "Mileage entered by buyer"
+                          : "Buyer corrected"}
+                      </p>
+                    )}
                     {f.reviewReasons?.length ? (
                       <p className="reviewstatus">
                         Needs review · {f.reviewReasons.join(" ")}

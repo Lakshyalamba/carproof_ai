@@ -163,6 +163,9 @@ export function CaseDocuments({
                     : "Retry extraction"}
                 </button>
               )}
+            {d.facts.length > 0 && (
+              <p className="facts-heading">Extracted facts</p>
+            )}
             <div className="document-facts">
               {d.facts.map((f, i) => (
                 <div className="fact-row" key={i}>

@@ -140,3 +140,44 @@ test("switching cases cancels the previous detail request", async ({
       await context.request.delete(url + "/api/cases/" + id, { headers });
   }
 });
+
+test("populated case dashboard keeps the case title and action in the visible row", async ({
+  page,
+  context,
+}) => {
+  await context.addCookies([
+    { name: "fixture", value: "buyer", url, httpOnly: true },
+  ]);
+  const headers = { Origin: url };
+  const response = await context.request.post(url + "/api/cases", {
+    headers,
+    data: {
+      name: "Synthetic inspection",
+      make: "Maruti Suzuki",
+      model: "Swift",
+      year: 2019,
+      variant: "Petrol",
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  const { id } = await response.json();
+  try {
+    await page.goto(url + "/#cases");
+    for (const width of [1440, 1280, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const row = page.getByRole("button", {
+        name: /Synthetic inspection.*Open investigation/,
+      });
+      await expect(
+        row.getByRole("heading", { name: "Synthetic inspection" }),
+      ).toBeVisible();
+      const bounds = await row.boundingBox();
+      expect(bounds?.height).toBeLessThan(220);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+    }
+  } finally {
+    await context.request.delete(url + "/api/cases/" + id, { headers });
+  }
+});

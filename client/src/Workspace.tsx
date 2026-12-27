@@ -264,7 +264,7 @@ export function Workspace({
         </a>
         <p className="eyebrow">EVIDENCE BEFORE ASSURANCE</p>
         <button className="workspace-link" onClick={() => switchView("cases")}>
-          ▤ &nbsp; {publicDemo ? "Sample investigation" : "All investigations"}
+          {publicDemo ? "Sample investigation" : "All investigations"}
           <span>{cases.length}</span>
         </button>
         <div className="navlabel">
@@ -385,7 +385,7 @@ export function Workspace({
               </Empty>
             ) : (
               <>
-                <div className="title">
+                <div className="title investigation-title">
                   <div>
                     <p className="eyebrow">{data.case.name}</p>
                     <h1>
@@ -400,22 +400,22 @@ export function Workspace({
                       {docs.length === 1 ? "document" : "documents"}
                     </p>
                   </div>
+                  {!publicDemo && (
+                    <button
+                      className="secondary case-delete no-print"
+                      disabled={busy}
+                      onClick={() =>
+                        setDeleting({
+                          kind: "case",
+                          id: data.case.id,
+                          name: data.case.name,
+                        })
+                      }
+                    >
+                      Delete case
+                    </button>
+                  )}
                 </div>
-                {!publicDemo && (
-                  <button
-                    className="secondary no-print"
-                    disabled={busy}
-                    onClick={() =>
-                      setDeleting({
-                        kind: "case",
-                        id: data.case.id,
-                        name: data.case.name,
-                      })
-                    }
-                  >
-                    Delete case
-                  </button>
-                )}
                 <nav className="case-tabs no-print" aria-label="Case views">
                   {(
                     [

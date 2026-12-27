@@ -148,3 +148,42 @@ test("buyer report and Chromium print", async ({ page }, info) => {
     ).toHaveLength(13);
   }
 });
+
+test("case navigation, document review and PDF controls fit responsive layouts", async ({
+  page,
+}, info) => {
+  const widths = info.project.name === "phone" ? [390] : [1440, 1280, 768];
+  const viewportFits = async () =>
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(page.viewportSize()!.width);
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: width === 768 ? 1024 : 900 });
+    await page.getByRole("button", { name: /^Documents/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "Sample source files" }),
+    ).toBeVisible();
+    await viewportFits();
+    await page
+      .getByRole("button", { name: "Open PDF", exact: true })
+      .first()
+      .click();
+    await expect(
+      page.getByRole("img", { name: "scanned-invoice.pdf · page 1" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("status").filter({ hasText: "Rendered page 1" }),
+    ).toBeVisible();
+    await page.getByLabel("Page zoom").selectOption("2");
+    await viewportFits();
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("button", { name: "Open PDF", exact: true }).first(),
+    ).toBeFocused();
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "The mileage records disagree." }),
+    ).toBeVisible();
+    await viewportFits();
+  }
+});

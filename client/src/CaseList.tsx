@@ -37,58 +37,73 @@ export function CaseList({
         </div>
       ) : !cases.length ? (
         <Empty
-          title="Your first investigation starts here"
-          action={<button onClick={() => createCase()}>Create case</button>}
+          title={
+            publicDemo
+              ? "Sample investigation unavailable"
+              : "Your first investigation starts here"
+          }
+          action={
+            publicDemo ? undefined : (
+              <button onClick={() => createCase()}>Create case</button>
+            )
+          }
         >
-          Add the car you’re considering, then upload its listing and service
-          records.
+          {publicDemo
+            ? "Reload the read-only sample to try again."
+            : "Add the car you’re considering, then upload its listing and service records."}
         </Empty>
       ) : (
         <div className="case-list">
-          {cases.map((c) => (
-            <button className="case-card" key={c.id} onClick={() => choose(c)}>
-              <div className="case-row-title">
-                <h2>{c.name}</h2>
-                <p>
-                  {c.year} {c.make} {c.model} ·{" "}
-                  {c.variant || "Variant unconfirmed"}
-                </p>
-              </div>
-              <div className="case-row-meta">
-                <span>
-                  {caseDocuments.filter((d) => d.caseId === c.id).length} source
-                  documents
+          {cases.map((vehicle) => {
+            const documents = caseDocuments.filter(
+              (doc) => doc.caseId === vehicle.id,
+            );
+            const processing = documents.filter(
+              (doc) => doc.status === "processing",
+            ).length;
+            const review = documents.filter((doc) =>
+              ["review", "failed"].includes(doc.status),
+            ).length;
+            const status = !vehicle.variant
+              ? "Confirm variant"
+              : review
+                ? "Evidence needs review"
+                : processing
+                  ? "Processing documents"
+                  : documents.length
+                    ? "Ready to investigate"
+                    : "Awaiting evidence";
+            return (
+              <button
+                className="case-card"
+                key={vehicle.id}
+                onClick={() => choose(vehicle)}
+              >
+                <div className="case-row-title">
+                  <h2>{vehicle.name}</h2>
+                  <p>
+                    {vehicle.year} {vehicle.make} {vehicle.model} ·{" "}
+                    {vehicle.variant || "Variant unconfirmed"}
+                  </p>
+                </div>
+                <div className="case-row-meta">
+                  <span
+                    className={`case-status ${review || !vehicle.variant ? "attention" : processing ? "progressing" : ""}`}
+                  >
+                    {status}
+                  </span>
+                  <span>
+                    {documents.length} source{" "}
+                    {documents.length === 1 ? "document" : "documents"}
+                    {processing > 0 && ` · ${processing} processing`}
+                  </span>
+                </div>
+                <span className="text-link">
+                  Open investigation <span aria-hidden="true">→</span>
                 </span>
-                <span
-                  className={
-                    caseDocuments.some(
-                      (d) =>
-                        d.caseId === c.id &&
-                        ["review", "failed"].includes(d.status),
-                    ) || !c.variant
-                      ? "review-label"
-                      : "muted"
-                  }
-                >
-                  {!c.variant
-                    ? "Confirm variant"
-                    : caseDocuments.some(
-                          (d) =>
-                            d.caseId === c.id &&
-                            ["review", "failed"].includes(d.status),
-                        )
-                      ? "Evidence needs review"
-                      : caseDocuments.some(
-                            (d) =>
-                              d.caseId === c.id && d.status === "processing",
-                          )
-                        ? "Processing documents"
-                        : "Ready to investigate"}
-                </span>
-              </div>
-              <span className="text-link">Open investigation</span>
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
       )}
     </>
