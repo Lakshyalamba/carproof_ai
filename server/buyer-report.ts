@@ -123,11 +123,24 @@ export function buildBuyerReport(
       needsReview: !!saved?.addressed && saved.fingerprint !== fingerprint,
     });
   }
+  const pageKey = (f: (typeof rules)[number]) =>
+    f.title +
+    ":" +
+    f.citations.map((ct) => `${ct.documentId}:${ct.page}`).join(",");
+  const repeatedKeys = new Map<string, number>();
+  for (const finding of rules) {
+    const key = pageKey(finding);
+    repeatedKeys.set(key, (repeatedKeys.get(key) ?? 0) + 1);
+  }
+  const included = new Set<string>();
   for (const f of rules) {
+    const base = pageKey(f);
     const key =
-      f.title +
-      ":" +
-      f.citations.map((ct) => `${ct.documentId}:${ct.page}`).join(",");
+      (repeatedKeys.get(base) ?? 0) > 1
+        ? base + ":" + hash([f.detail, f.citations])
+        : base;
+    if (included.has(key)) continue;
+    included.add(key);
     let action =
       f.title === "Service history is missing evidence"
         ? "Please provide dated service invoices or the service book showing the work completed, mileage and vehicle identifier."
